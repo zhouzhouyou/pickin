@@ -1,0 +1,6 @@
+# 查找同一张人像的近似副本，不做人脸识别。
+level = "visual"
+threshold = 0.98
+aspect_tolerance = "2%"
+algorithm = "indexed"
+candidates = 64

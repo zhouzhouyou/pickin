@@ -1,0 +1,6 @@
+# 复核跨密度图标。放宽评分和宽高比，仍不启用轮廓补分。
+level = "visual"
+threshold = 0.88
+aspect_tolerance = "5%"
+algorithm = "indexed"
+candidates = 64

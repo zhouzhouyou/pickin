@@ -1,0 +1,6 @@
+# 简约线稿以内部笔画为主，避免大面积白底抬高综合分。
+level = "visual"
+threshold = 0.96
+min_structure = 0.95
+weights = [1, 0, 4]
+aspect_tolerance = "2%"

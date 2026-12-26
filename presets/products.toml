@@ -1,0 +1,6 @@
+# 同款不同色仍分开，优先核对商品颜色。
+level = "visual"
+threshold = 0.96
+min_rgba = 0.97
+weights = [3, 0, 1]
+aspect_tolerance = "3%"

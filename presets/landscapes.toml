@@ -1,0 +1,6 @@
+# 查找风景照片的缩放与重编码版本，允许轻微的尺寸取整。
+level = "visual"
+threshold = 0.95
+aspect_tolerance = "3%"
+algorithm = "indexed"
+candidates = 64

@@ -1,0 +1,6 @@
+# 截图和图表只做严格的视觉复核。要求字节完全一致时请使用 -l exact。
+level = "visual"
+threshold = 0.99
+min_structure = 0.99
+min_rgba = 0.99
+aspect_tolerance = 0

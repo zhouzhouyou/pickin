@@ -1,0 +1,6 @@
+# 查找同一画幅的漫画重编码版本。需另查对白和网点细节。
+level = "visual"
+threshold = 0.99
+aspect_tolerance = "1%"
+algorithm = "indexed"
+candidates = 64

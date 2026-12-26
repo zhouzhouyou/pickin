@@ -1,0 +1,29 @@
+[package]
+name = "pickin"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Find duplicate and visually similar images in app packages, archives and directories"
+repository = "https://github.com/zhouzhouyou/pickin"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+car = { package = "car-parser", version = "0.1.2", features = ["image"] }
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+flate2 = "1"
+globset = "0.4"
+heifer = { version = "1.10", default-features = false, features = ["heic", "avif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
+rayon = "1"
+resvg = { version = "0.47", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+walkdir = "2"
+# ZipIterable preserves duplicate names and requires an exact version.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2"] }
+same-file = "1"
+tempfile = "3"

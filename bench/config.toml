@@ -1,0 +1,13 @@
+input = "features.jsonl"
+jobs = 1
+warmup = 2
+rounds = 12
+seed = 42
+threshold = 0.94
+require_equal = true
+
+[commands]
+pruned = ["target/release/examples/compare", "pruned"]
+indexed = ["target/release/examples/compare", "indexed"]
+exhaustive = ["target/release/examples/compare", "exhaustive"]
+python = ["python", "bench/reference.py"]

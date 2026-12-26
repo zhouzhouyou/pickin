@@ -1,0 +1,14 @@
+/target/
+/dist/
+.DS_Store
+*.jsonl
+.idea/
+
+__pycache__/
+*.pyc
+*.sqlite*
+
+*.apk
+*.ipa
+*.aab
+/reports/

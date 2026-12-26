@@ -1,0 +1,6 @@
+# 共享底板或存在多个状态的 UI 图标。优先避免误报，可能漏掉很小的缩略图。
+level = "visual"
+threshold = 0.96
+aspect_tolerance = "2%"
+algorithm = "indexed"
+candidates = 64

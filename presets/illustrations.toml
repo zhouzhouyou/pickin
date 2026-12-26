@@ -1,0 +1,6 @@
+# 寻找简单插画的换色版本。需人工核对颜色和内部图形。
+level = "similar"
+threshold = 0.90
+aspect_tolerance = "5%"
+algorithm = "indexed"
+candidates = 64
