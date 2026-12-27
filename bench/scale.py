@@ -1,6 +1,7 @@
 """Ephemeral, shuffled icon families. Only aggregate metrics survive this run."""
 import argparse
 import json
+from itertools import combinations
 import random
 import struct
 import subprocess
@@ -71,19 +72,31 @@ def main():
             if stats["representatives"] != n or stats["candidates"] > n * args.candidates:
                 raise RuntimeError(stats)
             ids = [g["files"][0].split("/")[-2:] for g in report["groups"]]
-            counts = dict.fromkeys(("density", "badge", "tint"), 0)
+            variants = ("base", "density", "badge", "tint")
+            counts = {"+".join(sorted(pair)): 0 for pair in combinations(variants, 2)}
+            seen = set()
             unrelated = 0
             for pair in report["visual"]:
-                (a, x), (b, y) = ids[pair["left"]], ids[pair["right"]]
+                key = tuple(sorted((pair["left"], pair["right"])))
+                if key in seen or key[0] == key[1]:
+                    raise RuntimeError(f"duplicate or self pair {key}")
+                seen.add(key)
+                (a, x), (b, y) = ids[key[0]], ids[key[1]]
                 if a != b:
                     unrelated += 1
-                elif "base.png" in (x, y):
-                    other = y if x == "base.png" else x
-                    counts[other.split(".")[0]] += 1
+                else:
+                    counts["+".join(sorted((Path(x).stem, Path(y).stem)))] += 1
             print(json.dumps(dict(level=level, elapsed_s=elapsed, stats=stats, seed=args.seed,
                                   jobs=args.jobs, families=args.families, matched=counts,
                                   unrelated=unrelated, pairs=len(report["visual"]))))
-            required = ["density"] if level == "visual" else counts
+            if unrelated:
+                raise RuntimeError("cross-family false positives")
+            required = ["base+density"] if level == "visual" else counts
+            if (args.families, args.seed, args.candidates) == (2500, 42, 64):
+                for name in required:
+                    minimum = 2499 if name == "badge+tint" else 2500
+                    if counts[name] < minimum:
+                        raise RuntimeError(f"recall regression for {name}: {counts[name]} < {minimum}")
             if any(counts[name] < args.families * .9 for name in required):
                 raise RuntimeError("known pair recall below 90%")
 

@@ -1,19 +1,15 @@
 //! Contrast maps for comparing details independently of background brightness.
 //! One vector describes all edges, another only the interior of painted areas.
 use anyhow::{Result, ensure};
-use base64::{Engine, prelude::BASE64_STANDARD};
-use image::{
-    RgbaImage,
-    imageops::{FilterType, resize},
-};
+use image::RgbaImage;
 
 const LEN: usize = 16 * 16 * 2;
 // Ten central cells per axis, omitting the four 2x2 badge corners.
 const CORE: usize = (10 * 10 - 4 * 2 * 2) * 2;
 
-pub fn extract(image: &RgbaImage) -> String {
-    let small = resize(image, 32, 32, FilterType::Triangle);
-    let pixels = small.as_raw().as_chunks::<4>().0;
+pub fn extract(image: &RgbaImage) -> Box<[u8]> {
+    let small = crate::resize::square(image, 32);
+    let pixels = small.as_chunks::<4>().0;
     let mut edges = [0u8; LEN + CORE];
     let mut inner = LEN;
     for y in 0..16usize {
@@ -52,7 +48,7 @@ pub fn extract(image: &RgbaImage) -> String {
             }
         }
     }
-    BASE64_STANDARD.encode(edges)
+    Box::new(edges)
 }
 
 fn dot(a: &[u8], b: &[u8]) -> u32 {
@@ -62,50 +58,60 @@ fn dot(a: &[u8], b: &[u8]) -> u32 {
         .sum()
 }
 
-struct Contrast {
-    values: Vec<u8>,
+struct Contrast<T> {
+    values: T,
     power: f64,
 }
-impl Contrast {
-    fn new(values: Vec<u8>) -> Self {
-        let power = dot(&values, &values) as f64;
+impl<T: AsRef<[u8]>> Contrast<T> {
+    fn new(values: T) -> Self {
+        let power = dot(values.as_ref(), values.as_ref()) as f64;
         Self { values, power }
     }
     fn cosine(&self, other: &Self) -> f64 {
-        let cross = dot(&self.values, &other.values) as f64;
+        let cross = dot(self.values.as_ref(), other.values.as_ref()) as f64;
         // Stabilize near-uniform areas against rounding and codec noise.
         const NOISE: f64 = 2048.;
         ((cross + NOISE) / ((self.power + NOISE) * (other.power + NOISE)).sqrt()).min(1.)
     }
 }
 
-pub struct Structure {
-    whole: Contrast,
-    paint: Contrast,
-    center: Contrast,
+pub struct Structure<'a> {
+    whole: Contrast<&'a [u8]>,
+    paint: Contrast<&'a [u8]>,
+    center: Contrast<[u8; 128]>,
 }
 
-impl Structure {
-    pub fn new(encoded: &str) -> Result<Self> {
-        let mut edges = BASE64_STANDARD.decode(encoded)?;
+impl<'a> Structure<'a> {
+    pub fn new(edges: &'a [u8]) -> Result<Self> {
         ensure!(edges.len() == LEN + CORE, "invalid edge map in cache");
-        let paint = Contrast::new(edges.split_off(LEN));
+        let (whole, paint) = edges.split_at(LEN);
         // A transparent glyph may have holes instead of painted strokes.
-        // Compare the center separately, away from the shared outer rim.
-        let mut center = Vec::with_capacity(128);
-        for row in edges.as_chunks::<32>().0.iter().skip(4).take(8) {
-            center.extend_from_slice(&row[8..24]);
+        let mut center = [0; 128];
+        for (out, row) in center
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(whole.as_chunks::<32>().0.iter().skip(4))
+        {
+            out.copy_from_slice(&row[8..24]);
         }
         Ok(Self {
-            whole: Contrast::new(edges),
-            paint,
+            whole: Contrast::new(whole),
+            paint: Contrast::new(paint),
             center: Contrast::new(center),
         })
     }
-    pub fn similarity(&self, b: &Self) -> f64 {
-        self.whole
-            .cosine(&b.whole)
-            .min(self.paint.cosine(&b.paint).powi(2))
-            .min(self.center.cosine(&b.center))
+    pub fn similarity(&self, b: &Self, floor: f64) -> Option<f64> {
+        // The minimum cannot recover once any component falls below the floor.
+        let center = self.center.cosine(&b.center);
+        if center < floor {
+            return None;
+        }
+        let paint = self.paint.cosine(&b.paint).powi(2);
+        if paint < floor {
+            return None;
+        }
+        let score = self.whole.cosine(&b.whole).min(paint).min(center);
+        (score >= floor).then_some(score)
     }
 }

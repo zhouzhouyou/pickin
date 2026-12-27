@@ -310,3 +310,57 @@ fn a_shared_button_rim_cannot_hide_different_glyphs() {
     assert_eq!(r.visual.len(), 1);
     assert_eq!((r.visual[0].left, r.visual[0].right), (0, 2));
 }
+
+#[test]
+fn weighted_and_masked_pruning_matches_exhaustive() {
+    use pickin::{Algorithm, Scoring};
+    let dir = tempdir().unwrap();
+    for i in 0..8 {
+        let color = [30 * i, 70, 220, 255];
+        let path = dir.path().join(format!("{i}.png"));
+        if i < 6 {
+            fs::write(
+                path,
+                icon(32 << (i % 2), color, i % 3 == 0, ImageFormat::Png),
+            )
+            .unwrap();
+        } else {
+            RgbaImage::from_pixel(32, 32, Rgba(color))
+                .save(path)
+                .unwrap();
+        }
+    }
+    let inputs = [dir.path().to_owned()];
+    for scoring in [
+        Scoring::default(),
+        Scoring {
+            weights: Some([1., 8., 1.]),
+            ..Default::default()
+        },
+        Scoring {
+            weights: Some([3., 0., 7.]),
+            min_rgba: Some(0.7),
+            min_structure: Some(0.65),
+            ..Default::default()
+        },
+        Scoring {
+            min_shape: Some(0.8),
+            ..Default::default()
+        },
+    ] {
+        for threshold in [0., 0.8, 1.] {
+            let run = |algorithm| {
+                let config = Config {
+                    scoring,
+                    algorithm,
+                    ..Default::default()
+                };
+                let result = scan(&inputs, &config, Mode::Similar(threshold)).unwrap();
+                serde_json::to_value(result.visual).unwrap()
+            };
+            let expected = run(Algorithm::Exhaustive);
+            assert_eq!(run(Algorithm::Indexed), expected);
+            assert_eq!(run(Algorithm::Pruned), expected);
+        }
+    }
+}
