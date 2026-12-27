@@ -22,6 +22,34 @@ impl Output {
     }
 }
 
+fn same_destination(path: &Path, exists: bool, other: &Path) -> Result<bool> {
+    if path == other {
+        return Ok(true);
+    }
+    if exists {
+        return Ok(other.try_exists()? && same_file::is_same_file(path, other)?);
+    }
+    let parent = path.parent().context("missing output directory")?;
+    if other.try_exists()?
+        || !same_file::is_same_file(parent, other.parent().context("missing output directory")?)?
+    {
+        return Ok(false);
+    }
+    // New destinations have no file IDs. Probe their names in an isolated
+    // sibling directory so case folding and Unicode normalization follow the
+    // destination filesystem without touching either real output.
+    let probe = tempfile::tempdir_in(parent)?;
+    std::fs::File::create_new(
+        probe
+            .path()
+            .join(path.file_name().context("missing output name")?),
+    )?;
+    Ok(probe
+        .path()
+        .join(other.file_name().context("missing output name")?)
+        .try_exists()?)
+}
+
 pub fn stage(
     paths: [Option<PathBuf>; 3],
     inputs: &[PathBuf],
@@ -54,10 +82,7 @@ pub fn stage(
         };
         for other in &destinations {
             ensure!(
-                destination != *other
-                    && !(exists
-                        && other.try_exists()?
-                        && same_file::is_same_file(other, &destination)?),
+                !same_destination(&destination, exists, other)?,
                 "use separate output paths: {}",
                 path.display()
             );

@@ -91,13 +91,21 @@ mod encoded {
     }
 }
 
+// Byte offsets into the original display path. A literal "!/" can occur
+// inside both filesystem paths and ZIP member names.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Location {
+    pub archive: Option<(usize, usize)>, // path length, central directory index
+    pub catalog_end: usize,              // zero for ordinary images
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Group {
     // The HTML writer reopens only the first file of each group.
     #[serde(skip)]
     pub(crate) preview_path: Option<String>,
     #[serde(skip)]
-    pub(crate) archive_index: Option<usize>,
+    pub(crate) location: Option<Location>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pixel_hash: Option<String>,
     pub sha256: String,
@@ -157,7 +165,7 @@ fn digest(parts: &[&[u8]]) -> String {
 }
 
 struct Item {
-    archive_index: Option<usize>,
+    location: Location,
     source: usize,
     name: String,
     data: Vec<u8>,
@@ -169,7 +177,7 @@ impl Item {
         let mut sha = Sha256::new();
         let bytes = std::io::copy(&mut reader, &mut sha).with_context(|| name.clone())? as usize;
         Ok(Self {
-            archive_index: None,
+            location: Location::default(),
             source,
             name,
             hash: format!("{:x}", sha.finalize()),
@@ -179,7 +187,7 @@ impl Item {
     }
     fn new(source: usize, name: String, data: Vec<u8>) -> Self {
         Self {
-            archive_index: None,
+            location: Location::default(),
             source,
             name,
             hash: digest(&[&data]),
@@ -211,7 +219,7 @@ impl Scanner<'_> {
     fn process(&mut self, batch: Vec<Item>) -> Result<()> {
         let mut pending = vec![];
         for Item {
-            archive_index,
+            location,
             source,
             name,
             data,
@@ -238,7 +246,7 @@ impl Scanner<'_> {
                     e.insert(id);
                     self.groups.push(Group {
                         preview_path,
-                        archive_index,
+                        location: Some(location),
                         sha256: hash,
                         pixel_hash: None,
                         bytes,
@@ -430,6 +438,9 @@ pub fn scan_with_cache<'a>(
             };
         }
     }
+    if config.cross_only && !pixels.is_empty() {
+        select_cross_input_encodings(&groups, &pixels, &mut visual);
+    }
     Ok(Report {
         scoring: (config.scoring != Scoring::default()).then_some(config.scoring),
         diff: None,
@@ -458,4 +469,47 @@ pub fn scan_with_cache<'a>(
         cross_only: config.cross_only,
         aspect_tolerance: config.aspect_tolerance.0,
     })
+}
+
+// Scoring uses one representative per pixel hash. Two representatives can
+// belong to the same input even though another encoding spans the inputs.
+fn select_cross_input_encodings(groups: &[Group], pixels: &[Vec<usize>], pairs: &mut [Pair]) {
+    // Cache one alternate per representative so a popular image with many
+    // encodings does not require a linear search for every match.
+    let mut alternatives = HashMap::new();
+    for ids in pixels {
+        let first = ids[0];
+        let source = groups[first].sources[0];
+        if let Some(&other) = ids
+            .iter()
+            .find(|&&id| groups[id].sources.iter().any(|&s| s != source))
+        {
+            alternatives.insert(first, other);
+        }
+    }
+    let mut changed = false;
+    for pair in pairs.iter_mut() {
+        if groups[pair.left].sources[0] != groups[pair.right].sources[0] {
+            continue;
+        }
+        let left = alternatives.get(&pair.left).copied();
+        let right = alternatives.get(&pair.right).copied();
+        if left == Some(pair.left) || right == Some(pair.right) {
+            continue;
+        }
+        if let Some(id) = right {
+            pair.right = id;
+        } else if let Some(id) = left {
+            pair.left = id;
+        } else {
+            continue;
+        }
+        if pair.left > pair.right {
+            std::mem::swap(&mut pair.left, &mut pair.right);
+        }
+        changed = true;
+    }
+    if changed {
+        pairs.sort_unstable_by_key(|p| (p.left, p.right));
+    }
 }

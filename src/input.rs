@@ -178,7 +178,8 @@ impl Scanner<'_> {
                         Some(
                             data.map(|bytes| {
                                 let mut asset = crate::Item::new(item.source, name, bytes);
-                                asset.archive_index = item.archive_index;
+                                asset.location.archive = item.location.archive;
+                                asset.location.catalog_end = item.name.len();
                                 asset
                             })
                             .map_err(|e| format!("{display}!/{entry}: {e}")),
@@ -207,13 +208,14 @@ impl Scanner<'_> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            filter.apk = ext == "apk";
-            if !path.is_dir() && matches!(ext.as_str(), "zip" | "apk" | "aab" | "ipa") {
+            let directory = path.is_dir();
+            filter.apk = !directory && ext == "apk";
+            if !directory && matches!(ext.as_str(), "zip" | "apk" | "aab" | "ipa") {
                 self.read_files(&files)?;
                 files.clear();
                 self.read_archive(path, &filter, source)
                     .with_context(|| path.display().to_string())?;
-            } else if path.is_dir() {
+            } else if directory {
                 let start = files.len();
                 for entry in WalkDir::new(path) {
                     let entry = entry?;
@@ -251,6 +253,7 @@ impl Scanner<'_> {
         // A name-keyed ZipArchive would silently discard earlier entries.
         let mut archive =
             ZipIterable::try_new(io::BufReader::new(reader.clone()), Default::default())?;
+        let root = path.to_string_lossy();
         let mut entries = archive.files()?.enumerate();
         let decode = self.decode;
         let mut chunk = Vec::with_capacity(128);
@@ -274,7 +277,7 @@ impl Scanner<'_> {
                 .map(|(index, name, meta)| {
                     let mut body = reader.clone();
                     let mut entry = meta.as_ref().with_reader(&mut body, Default::default())?;
-                    let location = format!("{}!/{name}", path.display());
+                    let location = format!("{root}!/{name}");
                     let mut item = if !decode && !catalog(&location) {
                         crate::Item::hash_only(source, location, entry)?
                     } else {
@@ -282,7 +285,7 @@ impl Scanner<'_> {
                         entry.read_to_end(&mut data).with_context(|| name.clone())?;
                         crate::Item::new(source, location, data)
                     };
-                    item.archive_index = Some(*index);
+                    item.location.archive = Some((root.len(), *index));
                     Ok(item)
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -321,12 +324,9 @@ impl Scanner<'_> {
 impl Config {
     /// Reject an existing, canonical output that would replace a scan input.
     pub fn check_output(&self, inputs: &[PathBuf], output: &Path) -> Result<()> {
-        let mut filter = Filter::new(self, false)?;
+        let filter = Filter::new(self, false)?;
         for input in inputs {
             let conflict = if input.is_dir() {
-                filter.apk = input
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
                 let root = input.canonicalize()?;
                 let selected = |p: &Path| filter.accepts(&p.to_string_lossy().replace('\\', "/"));
                 let direct = output.strip_prefix(&root).is_ok_and(selected);
