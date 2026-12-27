@@ -1,6 +1,6 @@
 //! Offline review. Only reopen files referenced by visual or exact matches, once per
 //! representative. In particular, a normal scan retains no full-size images.
-use crate::{Report, decode, input};
+use crate::{Location, Report, decode, input};
 use anyhow::{Context, Result};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::json;
@@ -12,18 +12,28 @@ use std::{
 };
 use zip::{read::OwnedZipFileEntry, unstable::read::ZipIterable};
 
-fn preview(data: &[u8]) -> Result<String> {
+// APNG requires a control chunk before the first IDAT. A text field or
+// compressed pixel stream may also contain the four bytes "acTL".
+fn animated_png(data: &[u8]) -> bool {
+    let mut offset = 8;
+    while let Some(header) = data.get(offset..offset + 8) {
+        match &header[4..] {
+            b"acTL" => return true,
+            b"IDAT" | b"IEND" => break,
+            _ => offset += 12 + u32::from_be_bytes(header[..4].try_into().unwrap()) as usize,
+        }
+    }
+    false
+}
+
+fn preview(data: &[u8], apng: bool) -> Result<String> {
     use image::ImageFormat::*;
     let mut png = Cursor::new(Vec::new());
     let (mime, bytes) = match image::guess_format(data)
         .ok()
         .filter(|_| data.len() <= 512 * 1024)
     {
-        Some(Png)
-            if data.get(12..16) != Some(b"CgBI") && !data.windows(4).any(|w| w == b"acTL") =>
-        {
-            ("png", data)
-        }
+        Some(Png) if data.get(12..16) != Some(b"CgBI") && !apng => ("png", data),
         Some(Jpeg) => ("jpeg", data),
         Some(WebP) if data.get(12..16) != Some(b"VP8X") => ("webp", data),
         Some(WebP) if data.get(20).is_some_and(|b| b & 2 == 0) => ("webp", data),
@@ -49,15 +59,26 @@ struct Sources {
     previews: HashMap<(String, Option<usize>), HashMap<String, Vec<u8>>>,
 }
 
+fn catalog_entry(path: &str, location: Option<Location>) -> Option<(&str, &str)> {
+    match location {
+        Some(loc) if loc.catalog_end > 0 => {
+            Some((&path[..loc.catalog_end], &path[loc.catalog_end + 2..]))
+        }
+        Some(_) => None,
+        // A report loaded from JSON only has display paths.
+        None => path
+            .rsplit_once("!/")
+            .filter(|(p, _)| p.to_ascii_lowercase().ends_with(".car")),
+    }
+}
+
 impl Sources {
-    fn read(&mut self, path: &str, index: Option<usize>) -> Result<Vec<u8>> {
-        let Some((container, entry)) = path.rsplit_once("!/") else {
-            return Ok(fs::read(path)?);
-        };
-        if container.to_ascii_lowercase().ends_with(".car") {
+    fn read(&mut self, path: &str, location: Option<Location>) -> Result<Vec<u8>> {
+        if let Some((container, entry)) = catalog_entry(path, location) {
+            let index = location.and_then(|loc| loc.archive).map(|(_, i)| i);
             let key = (container.to_owned(), index);
             if let Some(mut wanted) = self.wanted.remove(&key) {
-                let archive = car::Car::from_bytes(self.read(container, index)?)?;
+                let archive = car::Car::from_bytes(self.read_file(container, location)?)?;
                 let mut assets = HashMap::new();
                 for job in car::export::plan_export(&archive, "").jobs {
                     let name = job.path.to_string_lossy().replace('\\', "/");
@@ -78,6 +99,21 @@ impl Sources {
                 .and_then(|assets| assets.remove(entry))
                 .context("missing catalog preview");
         }
+        self.read_file(path, location)
+    }
+
+    fn read_file(&mut self, path: &str, location: Option<Location>) -> Result<Vec<u8>> {
+        let (container, index, entry) = match location {
+            Some(Location {
+                archive: Some((end, index)),
+                ..
+            }) => (&path[..end], Some(index), &path[end + 2..]),
+            None => match path.rsplit_once("!/") {
+                Some((container, entry)) => (container, None, entry),
+                None => return Ok(fs::read(path)?),
+            },
+            _ => return Ok(fs::read(path)?),
+        };
         if !self.archives.contains_key(container) {
             let mut file = File::open(container)?;
             let mut archive =
@@ -112,12 +148,11 @@ pub fn write(report: &Report, path: &Path) -> Result<()> {
     for &id in &ids {
         let g = &report.groups[id];
         let path = g.preview_path.as_ref().unwrap_or(&g.files[0]);
-        if let Some((container, entry)) = path.rsplit_once("!/")
-            && container.to_ascii_lowercase().ends_with(".car")
-        {
+        if let Some((container, entry)) = catalog_entry(path, g.location) {
+            let index = g.location.and_then(|loc| loc.archive).map(|(_, i)| i);
             sources
                 .wanted
-                .entry((container.to_owned(), g.archive_index))
+                .entry((container.to_owned(), index))
                 .or_default()
                 .insert(entry.to_owned());
         }
@@ -147,9 +182,11 @@ pub fn write(report: &Report, path: &Path) -> Result<()> {
         let g = &report.groups[id];
         let src = &g.files[0];
         let bytes = sources
-            .read(g.preview_path.as_ref().unwrap_or(src), g.archive_index)
+            .read(g.preview_path.as_ref().unwrap_or(src), g.location)
             .with_context(|| src.clone())?;
-        let url = match preview(&bytes) {
+        let format = image::guess_format(&bytes).ok();
+        let apng = format == Some(image::ImageFormat::Png) && animated_png(&bytes);
+        let url = match preview(&bytes, apng) {
             Ok(url) => Some(url),
             Err(e) => {
                 if g.error.is_none() {
@@ -158,7 +195,7 @@ pub fn write(report: &Report, path: &Path) -> Result<()> {
                 None
             }
         };
-        let animation = match image::guess_format(&bytes).ok() {
+        let animation = match format {
             Some(image::ImageFormat::WebP)
                 if bytes.get(12..16) == Some(b"VP8X")
                     && bytes.get(20).is_some_and(|b| b & 2 != 0) =>
@@ -166,7 +203,7 @@ pub fn write(report: &Report, path: &Path) -> Result<()> {
                 Some("webp")
             }
             Some(image::ImageFormat::Gif) => Some("gif"),
-            Some(image::ImageFormat::Png) if bytes.windows(4).any(|w| w == b"acTL") => Some("png"),
+            Some(image::ImageFormat::Png) if apng => Some("png"),
             _ => None,
         }
         .map(|mime| {

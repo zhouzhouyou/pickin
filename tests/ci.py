@@ -66,6 +66,18 @@ class Integration(unittest.TestCase):
             scan(self.b, output=image, snapshot=alias)
         self.assertTrue(os.path.samefile(image, alias))
 
+    def test_new_output_aliases_follow_filesystem_case_rules(self):
+        output = self.root / "out.json"
+        html = self.root / "OUT.json"
+        if (self.root / "ONE.IPA").exists():
+            with self.assertRaises(subprocess.CalledProcessError):
+                scan(self.a, output=output, html=html)
+            self.assertFalse(output.exists())
+        else:
+            report = scan(self.a, output=output, html=html)
+            self.assertEqual(report, json.loads(output.read_bytes()))
+            self.assertIn("<!doctype html>", html.read_text(encoding="utf-8"))
+
     def test_failed_diff_keeps_previous_files(self):
         base, added, snap = [self.root / name for name in ("base.json", "added.json", "snap.json")]
         scan(self.a, output=base)
@@ -88,6 +100,69 @@ class Integration(unittest.TestCase):
                 diff(self.a, baseline=base, output=alias)
             self.assertTrue(alias.is_symlink())
         self.assertEqual(base.read_bytes(), original)
+
+    def test_cross_only_uses_actual_cross_input_encodings(self):
+        other = self.root / "other.zip"
+        with zipfile.ZipFile(other, "w") as archive:
+            archive.writestr("alternate.png", rect(24, 24, True))
+        def matcher(query):
+            return [dict(left=0, right=1, score=1)]
+        for external in (None, matcher):
+            report = scan(self.b, other, cross_only=True, matcher=external)
+            self.assertEqual(report["pixels"], [[0, 2]])
+            self.assertEqual([(p["left"], p["right"]) for p in report["visual"]], [(1, 2)])
+        baseline = self.root / "baseline.json"
+        scan(self.b, other, output=baseline)
+        self.assertFalse(diff(self.b, other, cross_only=True, baseline=baseline)["visual"])
+
+    def test_directory_named_apk_uses_directory_rules(self):
+        folder = self.root / "expanded.apk"
+        folder.mkdir()
+        icon = folder / "icon.png"
+        icon.write_bytes(rect(24, 24))
+        self.assertEqual(len(scan(folder)["groups"]), 1)
+        with self.assertRaises(subprocess.CalledProcessError):
+            scan(folder, output=icon)
+        self.assertEqual(icon.read_bytes(), rect(24, 24))
+
+    def test_preview_with_literal_bang_in_path(self):
+        directory = self.root / "icons!"
+        directory.mkdir()
+        archive = self.root / "icons.zip"
+        html = self.root / "bang.html"
+        with zipfile.ZipFile(archive, "w") as z:
+            for size in (24, 48):
+                data = rect(size, size)
+                (directory / f"{size}.png").write_bytes(data)
+                z.writestr(f"icons!/{size}.png", data)
+        for source in (directory, archive):
+            for relative in (False, True):
+                with self.subTest(source=source, relative=relative):
+                    report = scan(source, html=html, relative_paths=relative)
+                    self.assertEqual(len(report["visual"]), 1)
+                    page = html.read_text(encoding="utf-8")
+                    for size in (24, 48):
+                        self.assertIn(base64.b64encode(rect(size, size)).decode(), page)
+
+    def test_static_png_with_animation_keyword_in_metadata(self):
+        image = self.root / "static.png"
+        data = rect(24, 24)
+        image.write_bytes(data[:33] + chunk(b"tEXt", b"Comment\0acTL") + data[33:])
+        html = self.root / "metadata.html"
+        scan(image, image, html=html, level="exact")
+        self.assertIn('"animation":null', html.read_text(encoding="utf-8"))
+
+    def test_apng_control_chunk_enables_animation_preview(self):
+        image = self.root / "animated.png"
+        data = rect(24, 24)
+        control = chunk(b"acTL", struct.pack(">II", 1, 0))
+        frame = chunk(b"fcTL", struct.pack(">IIIIIHHBB", 0, 24, 24, 0, 0, 1, 10, 0, 0))
+        animation = data[:33] + control + frame + data[33:]
+        image.write_bytes(animation)
+        html = self.root / "animation.html"
+        scan(image, image, html=html, level="exact")
+        url = "data:image/png;base64," + base64.b64encode(animation).decode()
+        self.assertIn(f'"animation":"{url}"', html.read_text(encoding="utf-8"))
 
     def test_duplicate_archive_names_and_previews(self):
         archive = self.root / "duplicates.zip"
