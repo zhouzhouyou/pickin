@@ -9,6 +9,7 @@ pub use diff::Diff;
 mod external;
 pub mod html;
 mod input;
+mod resize;
 mod scoring;
 pub use scoring::Scoring;
 mod structure;
@@ -66,8 +67,28 @@ pub struct Feature {
     pub width: u32,
     pub height: u32,
     pub pixel_hash: String,
-    pub thumbnail: String,
-    pub edges: String,
+    #[serde(with = "encoded")]
+    pub thumbnail: Box<[u8]>,
+    #[serde(with = "encoded")]
+    pub edges: Box<[u8]>,
+}
+
+// Keep the JSONL cache and external matcher protocol unchanged.
+mod encoded {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&BASE64_STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<[u8]>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        BASE64_STANDARD
+            .decode(text)
+            .map(Vec::into_boxed_slice)
+            .map_err(D::Error::custom)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -319,6 +340,8 @@ pub fn scan_with_cache<'a>(
         warnings: vec![],
     };
     scanner.read_inputs(inputs)?;
+    let unique = scanner.seen.len();
+    drop(scanner.seen);
     let mut groups = scanner.groups;
     for g in &mut groups {
         if let Some(f) = &g.feature {
@@ -416,7 +439,7 @@ pub fn scan_with_cache<'a>(
         visual,
         cache_hits: scanner.hits,
         extractions: if scanner.decode {
-            scanner.seen.len() - scanner.hits
+            unique - scanner.hits
         } else {
             0
         },

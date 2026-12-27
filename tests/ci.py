@@ -165,6 +165,18 @@ class Integration(unittest.TestCase):
         self.assertNotIn("</script>/test.png", page)
         self.assertIn(r"\u003c/script>/test.png", page)
 
+    def test_parallel_feature_export_preserves_archive_order(self):
+        path = self.root / "batches.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for width in range(1, 514):
+                archive.writestr(f"{width}.png", rect(width, 2))
+        records = features(path, jobs=4)
+        self.assertEqual([r["feature"]["width"] for r in records], list(range(1, 514)))
+        for record in records:
+            feature = record["feature"]
+            self.assertEqual(len(base64.b64decode(feature["thumbnail"], validate=True)), 1024)
+            self.assertEqual(len(base64.b64decode(feature["edges"], validate=True)), 680)
+
     def test_cache_and_callable(self):
         cache = SQLiteCache(":memory:")
         self.addCleanup(cache.db.close)

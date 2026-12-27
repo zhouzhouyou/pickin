@@ -1,7 +1,5 @@
 use crate::{Algorithm, Aspect, Feature, Pair, Sample, Scoring, Stats, digest};
 use anyhow::{Result, ensure};
-use base64::{Engine, prelude::BASE64_STANDARD};
-use image::imageops::{FilterType, resize};
 use rayon::prelude::*;
 
 pub fn extract(data: &[u8]) -> Result<Feature> {
@@ -14,12 +12,12 @@ pub fn extract(data: &[u8]) -> Result<Feature> {
             *c = ((*c as u16 * a + 127) / 255) as u8;
         }
     }
-    let thumb = resize(&pixels, 16, 16, FilterType::Triangle);
+    let thumb = crate::resize::square(&pixels, 16);
     Ok(Feature {
         width,
         height,
         pixel_hash,
-        thumbnail: BASE64_STANDARD.encode(thumb.as_raw()),
+        thumbnail: thumb.into_boxed_slice(),
         edges: crate::structure::extract(&pixels),
     })
 }
@@ -61,21 +59,21 @@ fn foreground(pixels: &[u8]) -> Option<Vec<u8>> {
     (mask.iter().filter(|&&x| x < 32).count() >= 12).then_some(mask)
 }
 
-struct Descriptor {
+struct Descriptor<'a> {
     id: usize,
     source: Option<usize>,
     aspect: f64,
-    pixels: Vec<u8>,
+    pixels: &'a [u8],
     blocks: [u16; 64],
     mass: u32,
     mask: Option<Vec<u8>>,
     keys: [u64; 8],
-    structure: crate::structure::Structure,
+    structure: crate::structure::Structure<'a>,
 }
-impl Descriptor {
-    fn new(sample: &Sample<'_>, similar: bool, algorithm: Algorithm) -> Result<Self> {
+impl<'a> Descriptor<'a> {
+    fn new(sample: &Sample<'a>, similar: bool, algorithm: Algorithm) -> Result<Self> {
         let f = sample.feature;
-        let pixels = BASE64_STANDARD.decode(&f.thumbnail)?;
+        let pixels = f.thumbnail.as_ref();
         ensure!(pixels.len() == 1024, "invalid thumbnail in cache");
         let mut blocks = [0u16; 64];
         let mass = if algorithm == Algorithm::Exhaustive {
@@ -86,7 +84,7 @@ impl Descriptor {
             }
             blocks.iter().map(|&n| n as u32).sum()
         };
-        let mask = if similar { foreground(&pixels) } else { None };
+        let mask = if similar { foreground(pixels) } else { None };
         let mut keys = [0; 8];
         if algorithm == Algorithm::Indexed {
             // Rotate 8x8 average hashes to vary which bits dominate ordering.
@@ -148,11 +146,39 @@ impl Descriptor {
         } else {
             threshold
         };
-        let limit = (1. - bound) * total + 1e-8;
-        let structure = self.structure.similarity(&b.structure);
-        if (prune && structure < bound) || rules.min_structure.is_some_and(|m| structure < m) {
+
+        let has_shape = self.mask.is_some() && b.mask.is_some();
+        if rules.min_shape.is_some() && !has_shape {
             return None;
         }
+        // Without a mask, color bounds the default score. With weights or a
+        // possible recolor, only an explicit RGBA floor is safe.
+        let color_floor =
+            rules
+                .min_rgba
+                .unwrap_or_default()
+                .max(if has_shape { 0. } else { bound });
+        let color_limit = (1. - color_floor) * total + 1e-8;
+        // Channel sums are a lower bound on L1, but cannot rule out recolors.
+        if prune && color_floor > 0. {
+            if self.mass.abs_diff(b.mass) as f64 > color_limit {
+                return None;
+            }
+            let lower: u32 = self
+                .blocks
+                .iter()
+                .zip(b.blocks)
+                .map(|(x, y)| x.abs_diff(y) as u32)
+                .sum();
+            if lower as f64 > color_limit {
+                return None;
+            }
+        }
+        let floor = rules
+            .min_structure
+            .unwrap_or_default()
+            .max(if prune { bound } else { 0. });
+        let structure = self.structure.similarity(&b.structure, floor)?;
         let shape = match (&self.mask, &b.mask) {
             (Some(x), Some(y)) => {
                 // A badge changes one corner. Distributed differences are
@@ -169,41 +195,26 @@ impl Descriptor {
             }
             _ => None,
         };
-        // Channel sums are a lower bound on L1, but cannot rule out recolors.
-        if prune && shape.is_none() {
-            if self.mass.abs_diff(b.mass) as f64 > limit {
-                return None;
-            }
-            let lower: u32 = self
-                .blocks
-                .iter()
-                .zip(b.blocks)
-                .map(|(x, y)| x.abs_diff(y) as u32)
-                .sum();
-            if lower as f64 > limit {
-                return None;
-            }
-        }
         let delta: u32 = self
             .pixels
             .iter()
-            .zip(&b.pixels)
+            .zip(b.pixels)
             .map(|(x, y)| x.abs_diff(*y) as u32)
             .sum();
-        if shape.is_none() && delta as f64 > limit {
+        if delta as f64 > color_limit {
             return None;
         }
         let peak = self
             .pixels
             .iter()
-            .zip(&b.pixels)
+            .zip(b.pixels)
             .map(|(x, y)| x.abs_diff(*y))
             .max()
             .unwrap();
         let squared: u32 = self
             .pixels
             .iter()
-            .zip(&b.pixels)
+            .zip(b.pixels)
             .map(|(x, y)| u32::from(x.abs_diff(*y)).pow(2))
             .sum();
         let rms = (squared as f64 / self.pixels.len() as f64).sqrt() / 255.;
@@ -267,13 +278,12 @@ pub fn compare<'a>(
 
 // Each sorted view contributes a fixed number of successors. Even a single
 // bucket containing every image never expands into a Cartesian product.
-fn neighborhoods(items: &[Descriptor], budget: usize) -> Vec<Vec<usize>> {
+fn neighborhoods(items: &[Descriptor], budget: usize) -> Vec<Vec<u32>> {
     let n = items.len();
-    let mut neighbors: Vec<Vec<usize>> =
-        (0..n).map(|_| Vec::with_capacity(budget.min(n))).collect();
+    let mut neighbors: Vec<Vec<u32>> = (0..n).map(|_| Vec::with_capacity(budget.min(n))).collect();
     if n <= budget.saturating_add(1) {
         for (i, row) in neighbors.iter_mut().enumerate() {
-            row.extend(i + 1..n);
+            row.extend((i + 1) as u32..n as u32);
         }
         return neighbors;
     }
@@ -297,7 +307,7 @@ fn neighborhoods(items: &[Descriptor], budget: usize) -> Vec<Vec<usize>> {
                     break;
                 }
                 let b = order[j];
-                neighbors[i.min(b)].push(i.max(b));
+                neighbors[i.min(b)].push(i.max(b) as u32);
                 j += 1;
                 if j < n && items[i].source.is_some() && items[i].source == items[order[j]].source {
                     j = next[j];
@@ -334,6 +344,12 @@ impl Scoring {
         tolerance: Aspect,
     ) -> Result<(Vec<Pair>, Stats)> {
         ensure!(budget > 0, "candidates must be positive");
+        if algorithm == Algorithm::Indexed {
+            ensure!(
+                u32::try_from(samples.len()).is_ok(),
+                "too many indexed representatives"
+            );
+        }
         let mut items = samples
             .iter()
             .map(|s| Descriptor::new(s, similar, algorithm))
@@ -365,7 +381,7 @@ impl Scoring {
                 };
                 if let Some(index) = &rows {
                     for &j in &index[i] {
-                        visit(&items[j]);
+                        visit(&items[j as usize]);
                     }
                 } else {
                     for b in &items[i + 1..] {

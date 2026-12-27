@@ -5,6 +5,7 @@ use pickin::{
     Algorithm, Aspect, Config, JsonLinesCache, Mode, Record, Scoring, VERSION, scan,
     scan_with_cache,
 };
+use rayon::prelude::*;
 use serde::Deserialize;
 use std::{
     fs,
@@ -309,17 +310,33 @@ fn main() -> Result<()> {
 
 fn write_report(report: pickin::Report, mode: Mode, json: bool, mut out: impl Write) -> Result<()> {
     if matches!(mode, Mode::Features) {
-        for g in report.groups {
-            if let Some(feature) = g.feature {
-                serde_json::to_writer(
-                    &mut out,
-                    &Record {
-                        version: VERSION.into(),
-                        sha256: g.sha256,
-                        feature,
-                    },
-                )?;
-                writeln!(out)?;
+        // Encode Base64 and JSON in parallel, retaining input order and bounding
+        // the temporary output to one batch even for very large feature dumps.
+        let mut records = report.groups.into_iter().filter_map(|g| {
+            Some(Record {
+                version: VERSION.into(),
+                sha256: g.sha256,
+                feature: g.feature?,
+            })
+        });
+        loop {
+            let batch: Vec<_> = records.by_ref().take(512).collect();
+            if batch.is_empty() {
+                break;
+            }
+            let blocks = batch
+                .par_chunks(32)
+                .map(|chunk| {
+                    let mut bytes = Vec::with_capacity(chunk.len() * 2560);
+                    for record in chunk {
+                        serde_json::to_writer(&mut bytes, record)?;
+                        bytes.push(b'\n');
+                    }
+                    Ok(bytes)
+                })
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            for block in blocks {
+                out.write_all(&block)?;
             }
         }
     } else if json {

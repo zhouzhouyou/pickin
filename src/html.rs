@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{BufWriter, Cursor, Read, Write},
     path::Path,
@@ -45,7 +45,8 @@ fn preview(data: &[u8]) -> Result<String> {
 #[derive(Default)]
 struct Sources {
     archives: HashMap<String, (File, Vec<OwnedZipFileEntry>)>,
-    catalogs: HashMap<(String, Option<usize>), HashMap<String, Vec<u8>>>,
+    wanted: HashMap<(String, Option<usize>), HashSet<String>>,
+    previews: HashMap<(String, Option<usize>), HashMap<String, Vec<u8>>>,
 }
 
 impl Sources {
@@ -55,21 +56,26 @@ impl Sources {
         };
         if container.to_ascii_lowercase().ends_with(".car") {
             let key = (container.to_owned(), index);
-            if !self.catalogs.contains_key(&key) {
+            if let Some(mut wanted) = self.wanted.remove(&key) {
                 let archive = car::Car::from_bytes(self.read(container, index)?)?;
                 let mut assets = HashMap::new();
                 for job in car::export::plan_export(&archive, "").jobs {
-                    if let Some(Ok(bytes)) = input::rendition(&archive, &job) {
-                        assets.insert(job.path.to_string_lossy().replace('\\', "/"), bytes);
+                    let name = job.path.to_string_lossy().replace('\\', "/");
+                    if wanted.remove(&name) {
+                        let bytes = input::rendition(&archive, &job)
+                            .context("unsupported catalog preview")??;
+                        assets.insert(name, bytes);
+                        if wanted.is_empty() {
+                            break;
+                        }
                     }
                 }
-                self.catalogs.insert(key.clone(), assets);
+                self.previews.insert(key.clone(), assets);
             }
             return self
-                .catalogs
+                .previews
                 .get_mut(&key)
-                .unwrap()
-                .remove(entry)
+                .and_then(|assets| assets.remove(entry))
                 .context("missing catalog preview");
         }
         if !self.archives.contains_key(container) {
@@ -103,6 +109,19 @@ pub fn write(report: &Report, path: &Path) -> Result<()> {
         .flat_map(|p| [p.left, p.right])
         .chain(report.exact.iter().copied())
         .collect();
+    for &id in &ids {
+        let g = &report.groups[id];
+        let path = g.preview_path.as_ref().unwrap_or(&g.files[0]);
+        if let Some((container, entry)) = path.rsplit_once("!/")
+            && container.to_ascii_lowercase().ends_with(".car")
+        {
+            sources
+                .wanted
+                .entry((container.to_owned(), g.archive_index))
+                .or_default()
+                .insert(entry.to_owned());
+        }
+    }
     let inputs: Vec<_> = report
         .inputs
         .iter()

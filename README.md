@@ -147,6 +147,10 @@ pickin scan examples/images -l similar -o examples.html
 
 [分场景对照](docs/scenes.md)展示了原图、变体和不同画面，还包括截图文字、图表数值和商品颜色变化的实测结果。
 
+## 性能与兼容性
+
+[新旧版本对照测试](docs/bench.md)可复测扫描时间、峰值内存和输出一致性。默认候选预算仍为 64。缩放保留原有三角滤波和舍入规则，特征缓存版本仍为 `rgba16-edges-v1`，已有 JSONL 缓存可直接使用。Rust 库的 `Feature.thumbnail` 和 `Feature.edges` 从 Base64 字符串改为原始字节 `Box<[u8]>`，直接访问字段的调用方需要调整。
+
 ## 文档
 
 - [CLI 参数、路径过滤、宽高比与性能调优](docs/cli.md)
