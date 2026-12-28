@@ -2,6 +2,7 @@ use crate::{Config, Scanner};
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
+use same_file::Handle;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
 #[cfg(windows)]
@@ -11,7 +12,6 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
-use walkdir::WalkDir;
 use zip::{read::OwnedZipFileEntry, unstable::read::ZipIterable};
 
 // Keep archive paths and native directory paths comparable in CI.
@@ -41,27 +41,34 @@ fn globs(patterns: &[String]) -> Result<GlobSet> {
     Ok(set.build()?)
 }
 
-struct Filter {
+struct Filter<'a> {
     include: GlobSet,
     exclude: GlobSet,
     apk: bool,
+    source: usize,
+    rules: &'a crate::source::Rules,
 }
 
-impl Filter {
-    fn new(config: &Config, apk: bool) -> Result<Self> {
+impl<'a> Filter<'a> {
+    fn new(config: &Config, rules: &'a crate::source::Rules) -> Result<Self> {
         Ok(Self {
             include: globs(&config.include)?,
             exclude: globs(&config.exclude)?,
-            apk,
+            apk: false,
+            source: 0,
+            rules,
         })
     }
 
     fn accepts(&self, name: &str) -> bool {
-        if self.exclude.is_match(name) {
+        if self.exclude.is_match(name) || !self.rules.in_scope(name) {
             return false;
         }
         if !self.include.is_empty() {
             return self.include.is_match(name);
+        }
+        if self.rules.drawable_xml(self.source, name) {
+            return true;
         }
         (!self.apk
             || ["res/", "r/", "assets/"]
@@ -199,9 +206,21 @@ impl Scanner<'_> {
         self.process(regular)
     }
 
-    pub(super) fn read_inputs(&mut self, paths: &[PathBuf]) -> Result<()> {
+    pub(super) fn read_inputs(
+        &mut self,
+        paths: &[PathBuf],
+        rules: &crate::source::Rules,
+    ) -> Result<()> {
+        // Compare all destinations with the same file handles used to read
+        // selected inputs. In particular Windows needs no extra directory walks.
+        let mut outputs = vec![];
+        for path in &self.config.output_paths {
+            if path.try_exists()? {
+                outputs.push(Handle::from_path(path)?);
+            }
+        }
         let mut files = vec![];
-        let mut filter = Filter::new(self.config, false)?;
+        let mut filter = Filter::new(self.config, rules)?;
         for (source, path) in paths.iter().enumerate() {
             let ext = path
                 .extension()
@@ -209,17 +228,37 @@ impl Scanner<'_> {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let directory = path.is_dir();
+            anyhow::ensure!(
+                directory
+                    || (self.config.preset.is_none()
+                        && self.config.prune.is_none()
+                        && self.config.scope.is_empty()
+                        && self.config.merge.is_none()
+                        && self.config.drawable_xml.is_none()),
+                "directory rules require directory inputs"
+            );
+            if !directory && !outputs.is_empty() {
+                anyhow::ensure!(
+                    !outputs.contains(&Handle::from_path(path)?),
+                    "output would overwrite input {}",
+                    path.display()
+                );
+            }
+            filter.source = source;
             filter.apk = !directory && ext == "apk";
             if !directory && matches!(ext.as_str(), "zip" | "apk" | "aab" | "ipa") {
-                self.read_files(&files)?;
+                self.read_files(&files, &outputs)?;
                 files.clear();
                 self.read_archive(path, &filter, source)
                     .with_context(|| path.display().to_string())?;
             } else if directory {
                 let start = files.len();
-                for entry in WalkDir::new(path) {
+                for entry in rules.walk(path, self.config.no_gitignore) {
                     let entry = entry?;
-                    if entry.file_type().is_file()
+                    if let Some(error) = entry.error() {
+                        self.warnings.push(error.to_string());
+                    }
+                    if entry.file_type().is_some_and(|t| t.is_file())
                         && filter.accepts(
                             &entry
                                 .path()
@@ -240,7 +279,7 @@ impl Scanner<'_> {
                 }
             }
         }
-        self.read_files(&files)
+        self.read_files(&files, &outputs)
     }
 
     fn read_archive(&mut self, path: &Path, filter: &Filter, source: usize) -> Result<()> {
@@ -294,25 +333,40 @@ impl Scanner<'_> {
         Ok(())
     }
 
-    fn read_files(&mut self, files: &[(usize, PathBuf)]) -> Result<()> {
+    fn read_files(&mut self, files: &[(usize, PathBuf)], outputs: &[Handle]) -> Result<()> {
         let decode = self.decode;
         for chunk in files.chunks(128) {
             self.dispatch(
                 chunk
                     .par_iter()
                     .map(|(source, p)| {
-                        if !decode && !catalog(&p.to_string_lossy()) {
-                            return crate::Item::hash_only(
-                                *source,
-                                p.display().to_string(),
-                                File::open(p).with_context(|| p.display().to_string())?,
-                            );
+                        let name = p.display().to_string();
+                        let hash_only = !decode && !catalog(&name);
+                        if outputs.is_empty() && !hash_only {
+                            let data = fs::read(p).with_context(|| p.display().to_string())?;
+                            return Ok(crate::Item::new(*source, name, data));
                         }
-                        Ok(crate::Item::new(
-                            *source,
-                            p.display().to_string(),
-                            fs::read(p).with_context(|| p.display().to_string())?,
-                        ))
+                        let file = File::open(p).with_context(|| p.display().to_string())?;
+                        let handle;
+                        let mut reader = if outputs.is_empty() {
+                            &file
+                        } else {
+                            handle = Handle::from_file(file)?;
+                            anyhow::ensure!(
+                                !outputs.contains(&handle),
+                                "output would overwrite input {}",
+                                name
+                            );
+                            handle.as_file()
+                        };
+                        if hash_only {
+                            return crate::Item::hash_only(*source, name, reader);
+                        }
+                        let mut data = Vec::with_capacity(reader.metadata()?.len() as usize);
+                        reader
+                            .read_to_end(&mut data)
+                            .with_context(|| p.display().to_string())?;
+                        Ok(crate::Item::new(*source, name, data))
                     })
                     .collect::<Result<Vec<_>>>()?,
             )?;
@@ -324,8 +378,10 @@ impl Scanner<'_> {
 impl Config {
     /// Reject an existing, canonical output that would replace a scan input.
     pub fn check_output(&self, inputs: &[PathBuf], output: &Path) -> Result<()> {
-        let filter = Filter::new(self, false)?;
-        for input in inputs {
+        let rules = crate::source::Rules::new(self, inputs)?;
+        let mut filter = Filter::new(self, &rules)?;
+        for (source, input) in inputs.iter().enumerate() {
+            filter.source = source;
             let conflict = if input.is_dir() {
                 let root = input.canonicalize()?;
                 let selected = |p: &Path| filter.accepts(&p.to_string_lossy().replace('\\', "/"));
@@ -337,9 +393,9 @@ impl Config {
                 let linked = true;
                 if !direct && linked {
                     let target = same_file::Handle::from_path(output)?;
-                    for entry in WalkDir::new(&root) {
+                    for entry in rules.walk(&root, self.no_gitignore) {
                         let entry = entry?;
-                        if entry.file_type().is_file()
+                        if entry.file_type().is_some_and(|ty| ty.is_file())
                             && selected(entry.path().strip_prefix(&root)?)
                             && same_file::Handle::from_path(entry.path())? == target
                         {

@@ -1,3 +1,4 @@
+use crate::source::Members;
 use crate::{Algorithm, Aspect, Feature, Pair, Sample, Scoring, Stats, digest};
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
@@ -278,7 +279,11 @@ pub fn compare<'a>(
 
 // Each sorted view contributes a fixed number of successors. Even a single
 // bucket containing every image never expands into a Cartesian product.
-fn neighborhoods(items: &[Descriptor], budget: usize) -> Vec<Vec<u32>> {
+fn neighborhoods(
+    items: &[Descriptor],
+    budget: usize,
+    members: Option<&[Members]>,
+) -> Vec<Vec<u32>> {
     let n = items.len();
     let mut neighbors: Vec<Vec<u32>> = (0..n).map(|_| Vec::with_capacity(budget.min(n))).collect();
     if n <= budget.saturating_add(1) {
@@ -289,9 +294,30 @@ fn neighborhoods(items: &[Descriptor], budget: usize) -> Vec<Vec<u32>> {
     }
     let mut order: Vec<_> = (0..n).collect();
     let mut next = vec![n; n];
+    let mut suffix = members.map(|_| (0..=n).map(|_| Members::default()).collect::<Vec<_>>());
     for axis in 0..8.min(budget) {
         let width = budget / 8 + usize::from(axis < budget % 8);
         order.sort_unstable_by_key(|&i| (items[i].keys[axis], items[i].mass, items[i].id));
+        if let (Some(all), Some(index)) = (members, suffix.as_mut()) {
+            // Store the earliest eligible successor for each combination of
+            // exclusions, so a long run of aliases consumes no search budget.
+            for rank in (0..n).rev() {
+                let (before, after) = index.split_at_mut(rank + 1);
+                before[rank].prepend(rank, &all[items[order[rank]].id], &after[0]);
+            }
+            for (rank, &i) in order.iter().enumerate() {
+                let mut start = rank + 1;
+                for _ in 0..width {
+                    let Some((hit, _)) = index[start].pair(&all[items[i].id]) else {
+                        break;
+                    };
+                    let b = order[hit];
+                    neighbors[i.min(b)].push(i.max(b) as u32);
+                    start = hit + 1;
+                }
+            }
+            continue;
+        }
         for i in (0..n).rev() {
             let src = items[order[i]].source;
             next[i] = if src.is_some() && i + 1 < n && src == items[order[i + 1]].source {
@@ -330,19 +356,35 @@ pub fn search(
     budget: usize,
     tolerance: Aspect,
 ) -> Result<(Vec<Pair>, Stats)> {
-    Scoring::default().search(samples, threshold, similar, algorithm, budget, tolerance)
+    Scoring::default().search(
+        Candidates {
+            samples,
+            members: None,
+        },
+        threshold,
+        similar,
+        algorithm,
+        budget,
+        tolerance,
+    )
+}
+
+pub(crate) struct Candidates<'a> {
+    pub samples: &'a [Sample<'a>],
+    pub members: Option<&'a [Members]>,
 }
 
 impl Scoring {
     pub(crate) fn search(
         &self,
-        samples: &[Sample<'_>],
+        candidates: Candidates<'_>,
         threshold: f64,
         similar: bool,
         algorithm: Algorithm,
         budget: usize,
         tolerance: Aspect,
     ) -> Result<(Vec<Pair>, Stats)> {
+        let Candidates { samples, members } = candidates;
         ensure!(budget > 0, "candidates must be positive");
         if algorithm == Algorithm::Indexed {
             ensure!(
@@ -360,7 +402,7 @@ impl Scoring {
         if algorithm == Algorithm::Pruned {
             items.sort_unstable_by_key(|d| (d.mass, d.id));
         }
-        let rows = indexed.then(|| neighborhoods(&items, budget));
+        let rows = indexed.then(|| neighborhoods(&items, budget, members));
         let (mut pairs, checked) = items
             .par_iter()
             .enumerate()
@@ -369,6 +411,9 @@ impl Scoring {
                 let mut matches = Vec::new();
                 let mut visit = |b: &Descriptor| {
                     if a.source.is_some() && a.source == b.source {
+                        return;
+                    }
+                    if members.is_some_and(|all| all[a.id].pair(&all[b.id]).is_none()) {
                         return;
                     }
                     if !tolerance.accepts(a.aspect, b.aspect) {

@@ -30,7 +30,8 @@ def serve(cache):
 def _run(action, inputs, *, config=None, binary=None, cache=None, matcher=None,
          baseline=None, snapshot=None, output=None, html=None, level=None, algorithm=None, candidates=None, threshold=None,
          min_rgba=None, min_shape=None, min_structure=None, weights=None,
-         aspect_tolerance=None, jobs=None, include=(), exclude=(), cross_only=False, relative_paths=False):
+         aspect_tolerance=None, jobs=None, include=(), exclude=(), cross_only=False, relative_paths=False,
+         preset=None, scope=(), no_gitignore=False, prune=()):
     cmd = [binary or os.environ.get("PICKIN_BIN", "pickin"), action, *inputs]
     if weights is not None:
         cmd.extend(["--weights", ",".join(map(str, weights))])
@@ -38,12 +39,16 @@ def _run(action, inputs, *, config=None, binary=None, cache=None, matcher=None,
                         ("min-structure", min_structure), ("baseline", baseline), ("snapshot", snapshot),
                         ("config", config), ("html", html), ("level", level), ("algorithm", algorithm),
                         ("aspect-tolerance", aspect_tolerance), ("candidates", candidates),
-                        ("threshold", threshold), ("jobs", jobs)):
+                        ("threshold", threshold), ("jobs", jobs), ("preset", preset)):
         if value is not None:
             cmd.extend(["--" + name, str(value)])
-    for name, patterns in (("include", include), ("exclude", exclude)):
+    for name, patterns in (("include", include), ("exclude", exclude), ("prune", prune), ("scope", scope)):
+        if isinstance(patterns, (str, os.PathLike)):
+            patterns = (patterns,)
         for pattern in patterns:
             cmd.extend(["--" + name, pattern])
+    if no_gitignore:
+        cmd.append("--no-gitignore")
     if relative_paths:
         cmd.append("--relative-paths")
     if cross_only:

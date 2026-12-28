@@ -188,7 +188,7 @@ class Integration(unittest.TestCase):
 
     def test_matcher_filters_before_deduplication(self):
         def matcher(request):
-            self.assertEqual(request["version"], "rgba16-edges-v1")
+            self.assertEqual(request["version"], "rgba16-edges-v2")
             return [dict(left=0, right=1, score=.99, rgba_score=.2),
                     dict(left=1, right=0, score=.98, rgba_score=.95),
                     dict(left=0, right=1, score=.97, rgba_score=.96)]
@@ -425,6 +425,105 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(events), 2)
         self.assertEqual(events[0][0], events[1][0])
         self.assertEqual([e[3] for e in events], ["Bearer test"] * 2)
+
+    def test_logical_count_diff_and_html(self):
+        root = self.root / "project"
+        baseline = self.root / "baseline.json"
+        html = self.root / "review.html"
+        def add(name):
+            path = root / "res" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(rect(24, 24))
+            return path
+        add("drawable/a.png")
+        add("drawable/b.png")
+        alternate = add("drawable-hdpi/a.png")
+        old = scan(root, preset="android", output=baseline, html=html)
+        self.assertEqual(old["groups"][0]["logical_count"], 2)
+        _, assets, _ = json.loads(html.read_text(encoding="utf-8").split(
+            '<script id="payload" type="application/json">')[1].split("</script>")[0])
+        self.assertEqual(len(assets["0"]["names"]), 3)
+        self.assertEqual(assets["0"]["copies"], 2)
+        night = add("drawable-night/a.png")
+        self.assertEqual(diff(root, preset="android", baseline=baseline)["exact"], [])
+        night.unlink()
+        alternate.rename(root / "res/drawable/c.png")
+        self.assertEqual(diff(root, preset="android", baseline=baseline)["exact"], [0])
+
+    def test_android_candidate_budget(self):
+        root = self.root / "projects"
+        for i in range(128):
+            file = root / f"module{i:03d}/res/drawable/icon.png"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(rect(24 + i, 24 + i))
+        for algorithm in ("indexed", "pruned", "exhaustive"):
+            report = scan(root, preset="android", algorithm=algorithm)
+            self.assertEqual(report["stats"]["candidates"], 0)
+            self.assertEqual(report["visual"], [])
+        other = root / "z/res/drawable/other.png"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(rect(152, 152))
+        for algorithm in ("indexed", "pruned", "exhaustive"):
+            report = scan(root, preset="android", algorithm=algorithm)
+            self.assertEqual(report["stats"]["candidates"], 128)
+            self.assertEqual(len(report["visual"]), 128)
+
+    def test_multiple_existing_outputs_with_scopes(self):
+        image = self.root / "art/res/drawable/a.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(rect(24, 24))
+        outputs = dict(output=self.root / "report.json", html=self.root / "out.html",
+                       snapshot=self.root / "snapshot.json")
+        for path in outputs.values():
+            path.write_bytes(b"old")
+        opts = dict(preset="android", scope=["art/**"], relative_paths=True)
+        report = scan(self.root, **opts, **outputs)
+        self.assertEqual(report["groups"][0]["files"], ["art/res/drawable/a.png"])
+        for path in outputs.values():
+            path.unlink()
+            os.link(image, path)
+            with self.assertRaises(subprocess.CalledProcessError):
+                scan(self.root, **opts, **outputs)
+            self.assertTrue(os.path.samefile(image, path))
+            path.unlink()
+            path.write_bytes(b"old")
+
+    def test_single_scope_and_prune(self):
+        for folder in ("art/keep", "art/debug", "a", "outside"):
+            path = self.root / folder / "icon.png"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(rect(24, 24))
+        for scope in ("art", Path("art"), "art/**"):
+            result = scan(self.root, scope=scope, prune="**/debug", relative_paths=True)
+            self.assertEqual(result["groups"][0]["files"], ["art/keep/icon.png"])
+
+    def test_source_diff(self):
+        base = self.root / "base"
+        head = self.root / "head"
+        for root in (base, head):
+            for name in ("art/res/drawable/logo.png", "theme/res/drawable-night/logo.png",
+                         "theme/res/drawable-hdpi/logo.png", "outside/x.png"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                size = 48 if "hdpi" in name else 24
+                path.write_bytes(rect(size, size))
+        opts = dict(preset="android", scope=["art", "theme/**/drawable*"], relative_paths=True)
+        baseline = self.root / "base.json"
+        old = scan(base, output=baseline, **opts)
+        self.assertEqual(old["exact"], [])
+        self.assertEqual(old["visual"], [])
+        cfg = self.root / "rules.toml"
+        cfg.write_text("merge = []", encoding="utf-8")
+        self.assertEqual(scan(base, config=cfg, **opts)["exact"], [0])
+        logo = head / "theme/res/drawable-night/logo.png"
+        logo.rename(logo.with_name("copy.png"))
+        snapshot = self.root / "snapshot.json"
+        added = diff(head, baseline=baseline, snapshot=snapshot, **opts)
+        self.assertEqual(added["exact"], [0])
+        self.assertEqual(len(added["visual"]), 1)
+        again = diff(head, baseline=snapshot, **opts)
+        self.assertEqual(again["exact"], [])
+        self.assertEqual(again["visual"], [])
 
     def test_scene_presets(self):
         expected = {("lineart-small.webp", "lineart.jpg"), ("comic-small.webp", "comic.jpg"), ("lake-small.webp", "lake.jpg"),

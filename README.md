@@ -1,8 +1,8 @@
 # PicKin
 
-PicKin 用于查找应用安装包、压缩包和目录里的**重复图片和相似图片**。它可以识别完全相同的文件、同一张图的不同尺寸和编码版本，也能找出换色、加角标或局部修改过的相似图片，供人工复核。
+PicKin 用于查找安装包、压缩包和源文件中的**重复图片和相似图片**。它可以识别完全相同的文件、同一张图的不同尺寸和编码版本，也能找出换色、加角标或局部修改过的相似图片，供人工复核。
 
-你可以在本地打开 HTML 报告，逐张对比图片和文件路径，也可以在 CI 中只检查本次构建新增的问题。工具只生成报告，不会删除或修改输入文件。
+你可以在本地打开 HTML 报告，逐张对比图片和文件路径，也可以在 CI 中只检查本次变更新增的问题。工具只生成报告，不会删除或修改输入文件。
 
 ## 下载与运行
 
@@ -29,19 +29,13 @@ PicKin 用于查找应用安装包、压缩包和目录里的**重复图片和�
 
 每个版本附带 `SHA256SUMS`，可用 `shasum -a 256`、`sha256sum` 或 PowerShell 的 `Get-FileHash` 核对下载文件。将可执行文件所在目录加入 PATH 后，可直接使用下文的 `pickin` 命令。Python CI 驱动仅依赖标准库。
 
-## 支持的输入
+## 产物扫描
 
-| 输入 | 默认检查范围 |
-|---|---|
-| Android APK | `res/`、`r/`、`assets/` 下的图片，可自定义路径 |
-| Android AAB、iOS IPA、ZIP | 包内所有符合图片扩展名的文件 |
-| 目录、解包后的 `.app` | 递归检查子目录 |
-| iOS `Assets.car` | 可导出的图片和裁剪变体，支持直接传入或从包内读取 |
-| 单张图片 | 可传入多张图片，也可与目录、归档一起比较 |
+检查已经打包的 APK、AAB、IPA、ZIP 或解包目录。可用 `pickin diff` 对比两次构建的报告。[支持的格式、跨包查重和构建增量检查](docs/artifacts.md)
 
-支持 PNG、APNG、WebP、AVIF、JPG/JPEG/JFIF、HEIC/HEIF、GIF、BMP、ICO、TIFF 和简单 SVG。支持常见 Apple CgBI PNG。动画和序列只比较默认帧或主图。
+## 源码扫描
 
-ZIP 支持 Store 和 Deflate，同名条目按归档顺序分别扫描，不展开嵌套归档。默认不检查 JPEG XL，不渲染 Android 二进制矢量 XML、PDF 或 SVG 中的文字和外部位图。`.car` 按容器路径过滤，部分资源需转成 PNG，报告中的大小不能直接换算成包内占用。无法导出的条目请查看扫描警告。
+在打包前运行 `pickin scan . -o report.json --html review.html`。目录扫描自动遵循 Git 工作区的 `.gitignore`。可按需选择平台预设、自定义同名资源规则，并与分支共同祖先的报告做增量比较。[目录规则、平台预设和 CI 示例](docs/source.md)
 
 ## 从源码构建
 
@@ -64,14 +58,6 @@ pickin.exe scan app.apk -o report.json --html review.html
 ```
 
 打开 `review.html` 查看图片和路径。没有安装包时，将 `app.apk` 换成 `examples/images` 即可。报告内嵌预览，可离线打开，请按原产物的保密级别处理。
-
-| 目标 | 命令 |
-|---|---|
-| 只找字节完全相同的文件 | `pickin scan app.apk -l exact` |
-| 查找不同尺寸或编码的同一张图 | `pickin scan app.apk` |
-| 扩大范围，查看换色和局部差异 | `pickin scan app.apk -l similar -o review.html` |
-| 只查两个包之间的重复 | `pickin scan app.apk sdk.zip --cross-only` |
-| 使用自己的配置 | 修改 [scan.toml](scan.toml) 的输入路径后运行 `pickin -c scan.toml` |
 
 ## 按场景选择预设
 
@@ -107,26 +93,6 @@ pickin scan app.apk -l similar --min-structure 0.95 --weights 3,1,6
 
 方向键切换候选，`/` 搜索，`M` 标记。关闭网页前可将标记导出为 JSON。像素相同但文件编码不同的分组详情见 JSON 的 `pixels` 字段。
 
-## CI 增量检查
-
-先生成一次完整 JSON。之后每次构建只查看新增问题，并保存下一轮的完整基线。
-
-```sh
-pickin scan old.apk -l similar --relative-paths -o previous.json
-pickin diff new.apk -l similar --relative-paths --baseline previous.json \
-  -o added.json --html added.html --snapshot current.json
-```
-
-加上 `--relative-paths` 后，报告只保存包内路径，例如 `res/drawable/logo.png`。CI 工作目录和 APK 文件名不会写入基线。多输入通过 `sources` 区分。可在 TOML 设置 `relative_paths = true`。
-
-Python 可调用 `diff("new.apk", level="similar", relative_paths=True, baseline="previous.json", snapshot="current.json")`，从 `pickin` 导入 `diff`。已有脚本也可以直接给 `scan` 加 `baseline`。
-
-- 只改文件名、包名或顺序不会增加问题。同哈希文件从两份增加到三份会重新报告整组。完整规则见[增量口径](docs/report.md#增量口径)。
-- 下次构建使用 `current.json` 作为基线。`added.json` 仅含新增问题，不能用作基线。建议两次使用相同的路径规则、级别、阈值和匹配配置。
-- 增量模式仍扫描当前产物。配合特征缓存可以复用之前的计算。缓存键由特征版本（当前为 `rgba16-edges-v1`）和文件 SHA-256 组成。`--cross-only` 用于检查输入之间的共同资源，不会排除历史问题。
-
-发现重复时退出码仍为 0。CI 可检查 JSON 中的 `exact`、`pixels`、`visual` 是否为空来决定是否拦截。
-
 ## 例图与实测结果
 
 上排为图标、插画、风景和人像，下排为网点日漫、线稿日漫、彩色韩漫和美漫。
@@ -149,10 +115,11 @@ pickin scan examples/images -l similar -o examples.html
 
 ## 性能与兼容性
 
-[新旧版本对照测试](docs/bench.md)可复测扫描时间、峰值内存和输出一致性。默认候选预算仍为 64。缩放保留原有三角滤波和舍入规则，特征缓存版本仍为 `rgba16-edges-v1`，已有 JSONL 缓存可直接使用。Rust 库的 `Feature.thumbnail` 和 `Feature.edges` 从 Base64 字符串改为原始字节 `Box<[u8]>`，直接访问字段的调用方需要调整。
+[新旧版本对照测试](docs/bench.md)可复测扫描时间、峰值内存和输出一致性。默认候选预算仍为 64。缩放保留原有三角滤波和舍入规则，缓存版本已更新为 `rgba16-edges-v2`。升级后首次扫描将重新提取特征。启用了同名合并的工程请重新生成完整基线，以便按合并后的资源数比较。Rust 库的 `Feature.thumbnail` 和 `Feature.edges` 从 Base64 字符串改为原始字节 `Box<[u8]>`，直接访问字段的调用方需要调整。
 
 ## 文档
 
+- [产物扫描](docs/artifacts.md) · [源码扫描](docs/source.md)
 - [CLI 参数、路径过滤、宽高比与性能调优](docs/cli.md)
 - [场景预设和图标、照片、漫画对照样本](docs/scenes.md)
 - [JSON、HTML、特征文件和增量报告格式](docs/report.md)
@@ -162,11 +129,11 @@ pickin scan examples/images -l similar -o examples.html
 
 ## 发布版本
 
-维护者将 `Cargo.toml` 和 `Cargo.lock` 中的项目版本同步更新并提交后，推送对应的 `vX.Y.Z` 标签。以 0.1.0 为例。
+维护者将 `Cargo.toml` 和 `Cargo.lock` 中的项目版本同步更新并提交后，推送对应的 `vX.Y.Z` 标签。以 0.2.0 为例。
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 [GitHub Actions](https://github.com/zhouzhouyou/pickin/actions/workflows/check.yml) 在三个系统上测试并打包。标签版本必须与程序版本一致。四个构建全部成功后，工作流自动创建 GitHub Release，上传压缩包和校验文件。普通分支推送不会发布版本。

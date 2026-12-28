@@ -47,7 +47,7 @@ for path in ["old.apk", "new.apk"]:
 - 每批最多处理 128 个普通文件。仅向缓存查询此前未见的 SHA-256，重复内容不会再次查询。不同包可分开成批。
 - `get_many(version, hashes)` 收到版本字符串和摘要列表，返回字典 `{摘要: 特征对象}`。部分命中只返回命中项，全未命中返回 `{}`。
 - 未命中的文件在本地计算。只有计算成功的新增特征才传给 `put_many(version, features)`，其中 features 同样是字典。省略该方法可实现只读缓存。
-- 缓存键使用 `(version, sha256)`。当前版本为 `rgba16-edges-v1`。特征对象含整数 width、height，字符串 pixel_hash、thumbnail、edges。thumbnail 为 Base64 编码的 16×16 RGBA 数据，edges 为 Base64 编码的 680 字节数据。建议原样存取，不跨版本复用。
+- 缓存键使用 `(version, sha256)`。当前版本为 `rgba16-edges-v2`。特征对象含整数 width、height，字符串 pixel_hash、thumbnail、edges。thumbnail 为 Base64 编码的 16×16 RGBA 数据，edges 为 Base64 编码的 680 字节数据。建议原样存取，不跨版本复用。
 
 ## HTTP 示例与自定义 Header
 
@@ -81,7 +81,7 @@ finally:
 查询请求
 
 ```json
-{"op":"get","version":"rgba16-edges-v1","hashes":["H"]}
+{"op":"get","version":"rgba16-edges-v2","hashes":["H"]}
 ```
 
 命中响应，未命中则返回 `{}`
@@ -93,7 +93,7 @@ finally:
 写入请求，写入成功返回 `{}`
 
 ```json
-{"op":"put","version":"rgba16-edges-v1","features":{"H":{"width":24,"height":24,"pixel_hash":"…","thumbnail":"…","edges":"…"}}}
+{"op":"put","version":"rgba16-edges-v2","features":{"H":{"width":24,"height":24,"pixel_hash":"…","thumbnail":"…","edges":"…"}}}
 ```
 
 每批读写同步等待响应。对于 1 万张不同文件，单个普通 ZIP 约需 79 次查询，全未命中还需最多 79 次写入。如果一次往返 10 ms，仅等待网络就可能多花约 1.58 秒。长连接可减少握手开销，无法消除请求延迟。可用 [SQLite 示例](../examples/sqlite_cache.py) 做本地缓存，再按需访问远端。

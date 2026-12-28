@@ -1,0 +1,1 @@
+prune = ["**/.gradle", "**/build", "**/src/*Test", "**/src/test", "**/src/*/{java,kotlin}"]

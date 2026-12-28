@@ -31,7 +31,15 @@ pub fn rgba(data: &[u8]) -> Result<RgbaImage> {
         || data.starts_with(b"\xef\xbb\xbf<")
     {
         use resvg::{tiny_skia, usvg};
-        let tree = usvg::Tree::from_data(data, &usvg::Options::default())?;
+        let vector = crate::drawable::svg(data)?;
+        let xml = vector.as_deref().map(str::as_bytes).unwrap_or(data);
+        let tree = usvg::Tree::from_data(xml, &usvg::Options::default())?;
+        if vector.is_some() {
+            ensure!(
+                !tree.root().children().is_empty(),
+                "empty or invalid vector"
+            );
+        }
         let size = tree.size().to_int_size();
         let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).context("SVG size")?;
         resvg::render(

@@ -219,7 +219,7 @@ pub fn write(report: &Report, path: &Path) -> Result<()> {
             .map(|(p, &i)| label(p, i))
             .collect();
         let item = json!({
-            "names":names, "w":g.width, "h":g.height,
+            "names":names, "copies":g.copies(), "w":g.width, "h":g.height,
             "bytes":g.bytes, "sha":g.sha256,
             "url":url, "animation":animation
         });
