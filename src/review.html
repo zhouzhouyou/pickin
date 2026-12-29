@@ -138,7 +138,7 @@ kbd{background:white;border:1px solid var(--line);border-radius:4px;padding:1px 
 </div>
 <div class="row"><span class="muted">排序</span><select id="sort" aria-label="排序字段" class="grow">
 <option value="total">两图合计体积</option><option value="max">较大文件体积</option><option value="min">较小文件体积</option><option value="gap">体积差</option><option value="score">综合分</option><option value="rgba_score">颜色分</option><option value="shape_score">轮廓分</option><option value="structure_score">结构分</option><option value="pixels">最大像素数</option><option value="path">文件路径</option></select>
-<select id="hashSort" class="grow" aria-label="相同哈希排序" hidden><option value="extra">多余副本体积</option><option value="total">合计体积</option><option value="copies">文件数</option><option value="size">单个文件体积</option><option value="path">文件路径</option></select>
+<select id="hashSort" class="grow" aria-label="相同哈希排序" hidden><option value="extra">多余副本体积</option><option value="total">合计体积</option><option value="copies">资源数</option><option value="size">单个文件体积</option><option value="path">文件路径</option></select>
 <button id="order" title="切换升降序"></button></div>
 </div>
 <div id="list" aria-label="候选图片对"></div>
@@ -226,7 +226,7 @@ for(const [i,p] of pairs.entries()){
  gap:Math.abs(a.bytes-b.bytes),pixels:Math.max(a.w*a.h,b.w*b.h),path:a.names[0]+' '+b.names[0]});
 }
 const hashes=summary.exact_ids.map(i=>{
- const a=assets[i],copies=a.names.length;
+ const a=assets[i],copies=a.copies;
  return {i,a,copies,size:a.bytes,path:a.names[0],total:a.bytes*copies,extra:a.bytes*(copies-1)};
 });
 let exact=!pairs.length&&(hashes.length>0||summary.algorithm==='none');
@@ -253,7 +253,7 @@ const selected=()=>results[pos];
 const orderValue=p=>p[sorter().value];
 function sortLabel(p){
  const key=sorter().value,v=p[key];
- if(key==='copies')return v+' 个文件';
+ if(key==='copies')return v+' 个资源';
  if(['score','shape_score','rgba_score','structure_score'].includes(key))return pct(v);
  if(key==='pixels')return num(v)+' px';
  return bytes(key==='path'?p.total:v);
@@ -291,7 +291,7 @@ function list(){
   '<button class="item" data-index="'+(start+i)+'" aria-current="'+(pos===start+i)+'">'+
   (exact?'<span class="thumb">'+(p.a.url?'<img alt="" src="'+p.a.url+'">':'')+'</span>'+
   '<span class="grow"><b class="cut">'+esc(filename(p.a))+'</b><small>'+p.a.sha.slice(0,12)+'…</small></span>'+
-  '<span class="end"><b>'+sortLabel(p)+'</b><small>'+p.copies+' 个文件</small></span>':
+  '<span class="end"><b>'+sortLabel(p)+'</b><small>'+p.copies+' 个资源</small></span>':
   '<span class="thumb"><img alt="" src="'+p.a.url+'"><img alt="" src="'+p.b.url+'"></span>'+
   '<span class="grow"><b class="cut">'+esc(filename(p.a))+'</b><b class="cut">'+esc(filename(p.b))+'</b></span>'+
   '<span class="end"><b>'+(marks.has(p.i)?icon('star','flag'):'')+sortLabel(p)+'</b><small>'+esc(why(p))+' · '+pct(p.score)+'</small></span>')+'</button>').join('');
@@ -313,8 +313,8 @@ function select(index,refresh=false){
   revision++;
   const a=p.a;
   $('hashCard').innerHTML=(a.url?'<img alt="相同文件预览" src="'+a.url+'">':'<p>预览不可用</p>')+
-   '<div class="row"><strong class="grow">'+p.copies+' 个文件 · 每份 '+bytes(a.bytes)+'</strong><b>多余副本 '+bytes(p.extra)+'</b></div>'+
-   '<p class="muted">按解压后保留一份计算。删除前请确认各路径的引用。</p>'+
+   '<div class="row"><strong class="grow">'+p.copies+' 个资源 · '+a.names.length+' 个文件 · 每份 '+bytes(a.bytes)+'</strong><b>多余副本 '+bytes(p.extra)+'</b></div>'+
+   '<p class="muted">按同名规则合并后保留一份计算。删除前请确认各路径的引用。</p>'+
    '<small>SHA-256</small><p><code>'+a.sha+'</code></p>'+
    '<div class="row"><strong class="grow">全部路径</strong><button id="copyPaths">复制路径</button></div>'+
    '<ol>'+a.names.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ol>';

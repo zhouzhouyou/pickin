@@ -45,7 +45,7 @@ impl Report {
             .iter()
             .map(|&i| {
                 let g = &old.groups[i];
-                (&g.sha256, g.files.len())
+                (&g.sha256, g.copies())
             })
             .collect();
         let mut variants = HashMap::new();
@@ -80,7 +80,7 @@ impl Report {
         let before = (self.exact.len(), self.pixels.len(), self.visual.len());
         self.exact.retain(|&i| {
             let g = &self.groups[i];
-            g.files.len() > counts.get(&g.sha256).copied().unwrap_or(0)
+            g.copies() > counts.get(&g.sha256).copied().unwrap_or(0)
         });
         self.pixels.retain(|ids| {
             ids.iter().any(|&i| {

@@ -3,6 +3,7 @@ mod aspect;
 pub use aspect::Aspect;
 mod cache;
 mod decode;
+mod drawable;
 pub use cache::{FeatureCache, JsonLinesCache};
 mod diff;
 pub use diff::Diff;
@@ -12,6 +13,8 @@ mod input;
 mod resize;
 mod scoring;
 pub use scoring::Scoring;
+mod source;
+pub use source::{MergeKey, MergeRule, Preset};
 mod structure;
 mod visual;
 use anyhow::{Context, Result};
@@ -50,6 +53,15 @@ pub struct Stats {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Existing output destinations to check against the files opened during scanning.
+    #[serde(skip)]
+    pub output_paths: Vec<PathBuf>,
+    pub preset: Option<Preset>,
+    pub scope: Vec<PathBuf>,
+    pub no_gitignore: bool,
+    pub drawable_xml: Option<bool>,
+    pub merge: Option<Vec<MergeRule>>,
+    pub prune: Option<Vec<String>>,
     pub relative_paths: bool,
     pub scoring: Scoring,
     pub include: Vec<String>,
@@ -110,6 +122,8 @@ pub struct Group {
     pub pixel_hash: Option<String>,
     pub sha256: String,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_count: Option<usize>,
     pub sources: Vec<usize>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -118,6 +132,11 @@ pub struct Group {
     pub feature: Option<Feature>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+impl Group {
+    pub fn copies(&self) -> usize {
+        self.logical_count.unwrap_or(self.files.len())
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub struct Pair {
@@ -207,7 +226,7 @@ struct Scanner<'a> {
     warnings: Vec<String>,
 }
 
-pub const VERSION: &str = "rgba16-edges-v1";
+pub const VERSION: &str = "rgba16-edges-v2";
 #[derive(Serialize, Deserialize)]
 pub struct Record {
     pub version: String,
@@ -251,6 +270,7 @@ impl Scanner<'_> {
                         pixel_hash: None,
                         bytes,
                         files: vec![name],
+                        logical_count: None,
                         sources: vec![source],
                         width: None,
                         height: None,
@@ -337,6 +357,7 @@ pub fn scan_with_cache<'a>(
         anyhow::ensure!((0.0..=1.0).contains(&t), "threshold must be in [0,1]");
     }
     config.scoring.validate(mode, !config.matcher.is_empty())?;
+    let rules = source::Rules::new(config, inputs)?;
     let mut scanner = Scanner {
         inputs,
         config,
@@ -347,7 +368,7 @@ pub fn scan_with_cache<'a>(
         hits: 0,
         warnings: vec![],
     };
-    scanner.read_inputs(inputs)?;
+    scanner.read_inputs(inputs, &rules)?;
     let unique = scanner.seen.len();
     drop(scanner.seen);
     let mut groups = scanner.groups;
@@ -358,6 +379,9 @@ pub fn scan_with_cache<'a>(
             g.height = Some(f.height);
         }
     }
+    let mut members = rules
+        .merging()
+        .then(|| rules.classify(&mut groups, inputs, config));
     let across = |ids: &[usize]| {
         let first = groups[ids[0]].sources[0];
         ids.iter()
@@ -367,9 +391,7 @@ pub fn scan_with_cache<'a>(
     let exact = groups
         .iter()
         .enumerate()
-        .filter_map(|(i, g)| {
-            (g.files.len() > 1 && (!config.cross_only || across(&[i]))).then_some(i)
-        })
+        .filter_map(|(i, g)| (g.copies() > 1 && (!config.cross_only || across(&[i]))).then_some(i))
         .collect();
     let mut pixels = vec![];
     let mut visual = vec![];
@@ -399,7 +421,13 @@ pub fn scan_with_cache<'a>(
         samples.sort_unstable_by_key(|s| s.id);
         pixels = buckets
             .into_values()
-            .filter(|v| v.len() > 1 && (!config.cross_only || across(v)))
+            .filter(|v| {
+                v.len() > 1
+                    && match &mut members {
+                        Some(all) => source::Members::combine(v, all),
+                        None => !config.cross_only || across(v),
+                    }
+            })
             .collect();
         pixels.sort_unstable_by_key(|v| v[0]);
         let budget = config.candidates.unwrap_or(64);
@@ -411,7 +439,10 @@ pub fn scan_with_cache<'a>(
             }
             .into();
             (visual, stats) = config.scoring.search(
-                &samples,
+                visual::Candidates {
+                    samples: &samples,
+                    members: members.as_deref(),
+                },
                 t,
                 similar,
                 config.algorithm,
@@ -438,7 +469,9 @@ pub fn scan_with_cache<'a>(
             };
         }
     }
-    if config.cross_only && !pixels.is_empty() {
+    if let Some(all) = members {
+        source::select_encodings(&all, &mut visual);
+    } else if config.cross_only && !pixels.is_empty() {
         select_cross_input_encodings(&groups, &pixels, &mut visual);
     }
     Ok(Report {

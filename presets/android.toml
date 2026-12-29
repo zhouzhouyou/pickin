@@ -1,0 +1,11 @@
+# 仅跳过测试、构建输出和代码目录，保留自定义资源位置。
+prune = [
+  "**/.gradle", "**/build",
+  "**/src/test", "**/src/androidTest", "**/src/testFixtures",
+  "**/src/*/{java,kotlin,aidl}",
+]
+drawable_xml = true
+
+[[merge]]
+paths = ["**/res/drawable*/*", "**/res/mipmap*/*"]
+key = "android"

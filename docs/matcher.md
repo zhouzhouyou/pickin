@@ -56,7 +56,7 @@ output = "report.json"
 
 | 字段 | 含义 |
 |---|---|
-| `op`、`version` | 固定操作 match 和特征版本，当前为 rgba16-edges-v1 |
+| `op`、`version` | 固定操作 match 和特征版本，当前为 rgba16-edges-v2 |
 | `samples` | 数组，同一像素内容只提供一个代表。每项包含 id、feature、source |
 | `samples[].id` | 报告 groups 的下标，可能不连续。返回时必须使用这个值 |
 | `samples[].feature` | width、height、pixel_hash、thumbnail、edges。thumbnail 为 Base64 编码的 16×16 RGBA 字节，edges 为 Base64 编码的 680 字节边缘数据 |

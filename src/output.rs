@@ -1,6 +1,5 @@
 //! Stage each report beside its destination so publication is an atomic rename.
 use anyhow::{Context, Result, ensure};
-use pickin::Config;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -50,12 +49,7 @@ fn same_destination(path: &Path, exists: bool, other: &Path) -> Result<bool> {
         .try_exists()?)
 }
 
-pub fn stage(
-    paths: [Option<PathBuf>; 3],
-    inputs: &[PathBuf],
-    baseline: Option<&Path>,
-    config: &Config,
-) -> Result<[Option<Output>; 3]> {
+pub fn stage(paths: [Option<PathBuf>; 3], baseline: Option<&Path>) -> Result<[Option<Output>; 3]> {
     let mut result = [None, None, None];
     let mut destinations: Vec<PathBuf> = vec![];
     for (slot, path) in result.iter_mut().zip(paths) {
@@ -70,7 +64,6 @@ pub fn stage(
                     "use a separate path for the baseline"
                 );
             }
-            config.check_output(inputs, &canonical)?;
             canonical
         } else {
             let absolute = std::path::absolute(&path)?;

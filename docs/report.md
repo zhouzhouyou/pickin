@@ -22,7 +22,8 @@ report = json.loads(Path("added.json").read_bytes())
 groups = report["groups"]
 for i in report["exact"]:
     group = groups[i]
-    extra = (len(group["files"]) - 1) * group["bytes"]
+    copies = group.get("logical_count", len(group["files"]))
+    extra = (copies - 1) * group["bytes"]
     print(group["sha256"], extra, group["files"])
 for ids in report["pixels"]:
     print([groups[i]["files"] for i in ids])
@@ -38,6 +39,7 @@ for pair in report["visual"]:
 |---|---|---|
 | `sha256` | 字符串 | 文件内容的 SHA-256，小写十六进制 |
 | `files` | 字符串数组 | 全部文件路径。归档条目形如 `app.apk!/r/icon.png` |
+| `logical_count` | 可选整数 | 同一摘要内按同名规则合并后的资源数。省略时按 `files` 长度计数 |
 | `sources` | 整数数组 | 与 files 一一对应，`inputs[sources[k]]` 为第 k 个文件的输入 |
 | `bytes` | 整数 | 一份文件的解压后字节数，.car 转换的资源使用导出大小 |
 | `width`、`height` | 整数或 null | 像素尺寸。仅哈希扫描或解码失败时为空 |
@@ -74,7 +76,7 @@ for pair in report["visual"]:
 
 | 类型 | 何时计入新增 |
 |---|---|
-| 相同哈希 | 该 SHA-256 首次出现重复，或该组文件数量增加。两份变三份会报告当前三条路径，三份变两份不会报告 |
+| 相同哈希 | 该 SHA-256 首次出现重复，或该组资源数增加。启用同名合并时，增加同一资源的别名不会触发新增 |
 | 相同像素 | 首次报告该组，或组中出现新的文件 SHA-256。仅增加已有编码的相同副本只影响 exact |
 | 视觉相似 | 两端像素摘要构成的无序对未在基线中报告。左右交换、代表文件变化或分数变化本身不算新增 |
 
@@ -102,6 +104,6 @@ for pair in report["visual"]:
 
 ## 其他输出
 
-- **features JSONL** 每个成功取得特征的唯一文件摘要一行。每行含字符串 `version`、`sha256` 及对象 `feature`。当前版本 `rgba16-edges-v1` 含整数 width、height，字符串 pixel_hash、thumbnail、edges。后两项为 Base64 编码的二进制数据。此文件不含问题列表，不能作为基线。
-- **离线 HTML** 内嵌脚本和预览。相似图片按对展示，相同哈希按组展示全部路径，同像素组只显示数量。相同哈希的多余副本体积按保留一份估算，单位为解压后的字节。网页可能包含内部资源，请按原产物的保密级别处理。
+- **features JSONL** 每个成功取得特征的唯一文件摘要一行。每行含字符串 `version`、`sha256` 及对象 `feature`。当前版本 `rgba16-edges-v2` 含整数 width、height，字符串 pixel_hash、thumbnail、edges。后两项为 Base64 编码的二进制数据。此文件不含问题列表，不能作为基线。
+- **离线 HTML** 内嵌脚本和预览。相似图片按对展示，相同哈希按组展示全部路径，同像素组只显示数量。相同哈希的多余副本体积按合并后的资源数减一估算，单位为解压后的字节。网页可能包含内部资源，请按原产物的保密级别处理。
 - **网页导出的 review.json** 含输入名称数组 `inputs` 和已标记的相似对数组 `pairs`。每对保留 visual 字段，附加 `a`、`b` 两个对象（names 路径数组、w、h、bytes、sha），以及排序数据 total、max、min、gap（字节）、pixels（较大的像素数）、path（两条代表路径拼接）。不含预览数据，不能用作扫描基线。

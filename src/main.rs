@@ -31,7 +31,10 @@ enum Level {
 
 #[derive(Parser, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[command(version, about = "Find duplicate images in trusted build artifacts")]
+#[command(
+    version,
+    about = "Find duplicate images in trusted build artifacts and source directories"
+)]
 struct Args {
     /// TOML defaults. Explicit CLI options take precedence.
     #[arg(short, long)]
@@ -42,6 +45,22 @@ struct Args {
     action: Option<Action>,
     /// ZIP/APK/AAB/IPA, directories or images
     inputs: Vec<PathBuf>,
+    /// Directory defaults for a platform
+    #[arg(long, value_enum)]
+    preset: Option<pickin::Preset>,
+    /// Select a relative directory or path glob (repeatable, quote globs in the shell)
+    #[arg(long)]
+    scope: Vec<PathBuf>,
+    /// Read files excluded by .gitignore
+    #[arg(long)]
+    no_gitignore: bool,
+    #[arg(skip)]
+    merge: Option<Vec<pickin::MergeRule>>,
+    #[arg(skip)]
+    drawable_xml: Option<bool>,
+    /// Replace preset directory exclusions with these globs (repeatable)
+    #[arg(long)]
+    prune: Option<Vec<String>>,
     /// Repeatable glob replacing default image selection
     #[arg(short, long)]
     include: Vec<String>,
@@ -149,7 +168,18 @@ fn main() -> Result<()> {
             )
         },
     };
-    let config = Config {
+    let mut config = Config {
+        output_paths: vec![],
+        preset: args.preset.or(cfg.preset),
+        scope: if args.scope.is_empty() {
+            cfg.scope
+        } else {
+            args.scope
+        },
+        no_gitignore: args.no_gitignore || cfg.no_gitignore,
+        merge: cfg.merge,
+        drawable_xml: cfg.drawable_xml,
+        prune: args.prune.or(cfg.prune),
         relative_paths: args.relative_paths || cfg.relative_paths,
         scoring,
         include: if args.include.is_empty() {
@@ -224,6 +254,11 @@ fn main() -> Result<()> {
         html.is_none() || !matches!(mode, Mode::Features),
         "HTML requires scan or diff"
     );
+    config.output_paths = [&output, &html, &snapshot]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
     let old: Option<pickin::Report> = baseline
         .as_ref()
         .map(|path| -> Result<_> {
@@ -267,12 +302,7 @@ fn main() -> Result<()> {
     } else {
         scan(&inputs, &config, mode)?
     };
-    let [output, html, snapshot] = output::stage(
-        [output, html, snapshot],
-        &inputs,
-        baseline.as_deref(),
-        &config,
-    )?;
+    let [output, html, snapshot] = output::stage([output, html, snapshot], baseline.as_deref())?;
     if let Some(file) = &snapshot {
         let path = file.path();
         let mut writer = BufWriter::new(fs::File::create(path)?);

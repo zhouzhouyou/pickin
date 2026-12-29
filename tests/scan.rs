@@ -127,7 +127,7 @@ fn config_only_cli_overrides_and_cache() {
         use std::os::unix::fs::PermissionsExt;
         let mut stale: serde_json::Value =
             serde_json::from_str(rows.lines().nth(1).unwrap()).unwrap();
-        stale["version"] = "rgba16-v1".into();
+        stale["version"] = "rgba16-edges-v1".into();
         stale["feature"].as_object_mut().unwrap().remove("edges");
         fs::write(
             d.path().join("hit"),
@@ -137,7 +137,7 @@ fn config_only_cli_overrides_and_cache() {
         let script = d.path().join("lookup");
         fs::write(
             &script,
-            "#!/bin/sh\n[ \"$1\" = rgba16-edges-v1 ] && [ $# = 3 ] && cat hit\n",
+            "#!/bin/sh\n[ \"$1\" = rgba16-edges-v2 ] && [ $# = 3 ] && cat hit\n",
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -362,5 +362,325 @@ fn weighted_and_masked_pruning_matches_exhaustive() {
             assert_eq!(run(Algorithm::Indexed), expected);
             assert_eq!(run(Algorithm::Pruned), expected);
         }
+    }
+}
+
+fn put(root: &std::path::Path, name: &str, data: &[u8]) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data).unwrap();
+}
+
+#[test]
+fn directory_gitignore_requires_git_and_can_be_disabled() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    put(root, ".gitignore", b"generated/\n");
+    put(root, "app/.gitignore", b"*.png\n!keep.png\n");
+    for name in [
+        "generated/out.png",
+        "app/drop.png",
+        "app/keep.png",
+        "plain.png",
+    ] {
+        put(root, name, b"x");
+    }
+    let count = |cfg: &Config| {
+        scan(&[root.to_owned()], cfg, Mode::Exact).unwrap().groups[0]
+            .files
+            .len()
+    };
+    assert_eq!(count(&Config::default()), 4);
+    fs::create_dir(root.join(".git")).unwrap();
+    put(root, ".git/config.png", b"x");
+    assert_eq!(count(&Config::default()), 2);
+    assert_eq!(
+        count(&Config {
+            no_gitignore: true,
+            ..Default::default()
+        }),
+        4
+    );
+}
+
+#[test]
+fn platform_presets_allow_custom_layouts() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    for name in [
+        "brand/art/x.png",
+        "brand/src/unusual/res/drawable/icon.png",
+        "brand/src/test/resources/test.png",
+        "brand/src/unusual/java/code.png",
+        "brand/build/generated.png",
+        "branding/img.png",
+        "theme/paint.png",
+        "brand/style.css",
+    ] {
+        put(root, name, b"x");
+    }
+    let inputs = [root.to_owned()];
+    for preset in [
+        pickin::Preset::Android,
+        pickin::Preset::Ios,
+        pickin::Preset::Harmony,
+        pickin::Preset::Kmp,
+    ] {
+        let cfg = Config {
+            preset: Some(preset),
+            scope: vec!["theme".into(), "./brand/art".into()],
+            ..Default::default()
+        };
+        let report = scan(&inputs, &cfg, Mode::Exact).unwrap();
+        assert_eq!(report.groups[0].files.len(), 2);
+    }
+    let cfg: Config = toml::from_str(
+        r#"
+preset = "android"
+scope = ["brand","theme","brand/art"]
+relative_paths = true
+"#,
+    )
+    .unwrap();
+    let report = scan(&inputs, &cfg, Mode::Exact).unwrap();
+    assert_eq!(
+        report.groups[0].files,
+        [
+            "brand/art/x.png",
+            "brand/src/unusual/res/drawable/icon.png",
+            "theme/paint.png"
+        ]
+    );
+}
+
+#[test]
+fn custom_merge_namespaces_and_keys() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let inputs = [root.to_owned()];
+    put(root, "one/dark/icon.png", b"x");
+    put(root, "one/light/icon.webp", b"x");
+    let run = |key: &str| {
+        let cfg: Config = toml::from_str(&format!(
+            r#"
+[[merge]]
+paths=["one/**"]
+key="{key}"
+[[merge]]
+paths=["two/**"]
+key="{key}"
+"#
+        ))
+        .unwrap();
+        scan(&inputs, &cfg, Mode::Exact).unwrap().exact
+    };
+    assert!(run("stem").is_empty());
+    assert_eq!(run("filename"), [0]);
+    put(root, "two/icon.png", b"x");
+    assert_eq!(run("stem"), [0]);
+}
+
+#[test]
+fn source_android_resource_identity() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let inputs = [root.to_owned()];
+    let cfg = Config {
+        preset: Some(pickin::Preset::Android),
+        ..Default::default()
+    };
+    put(root, "app/src/main/res/drawable/a.png", &png(24));
+    put(root, "lib/src/main/res/drawable-mdpi/a.png", &png(24));
+    put(root, "lib/src/main/res/drawable-hdpi/a.png", &png(48));
+    put(
+        root,
+        "lib/src/main/res/drawable-night/a.bmp",
+        &icon(24, [0, 0, 255, 255], false, ImageFormat::Bmp),
+    );
+    let normal = scan(&inputs, &Config::default(), Mode::Visual(0.8)).unwrap();
+    assert_eq!(
+        (normal.exact.len(), normal.pixels.len(), normal.visual.len()),
+        (1, 1, 1)
+    );
+    let report = scan(&inputs, &cfg, Mode::Visual(0.8)).unwrap();
+    assert_eq!(report.extractions, 3);
+    assert!(report.exact.is_empty() && report.pixels.is_empty() && report.visual.is_empty());
+    put(
+        root,
+        "z/res/mipmap/a.bmp",
+        &icon(24, [0, 0, 255, 255], false, ImageFormat::Bmp),
+    );
+    let report = scan(&inputs, &cfg, Mode::Visual(0.8)).unwrap();
+    assert_eq!(
+        (report.exact.len(), report.pixels.len(), report.visual.len()),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn source_vector_rendering() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let vector = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FF0000FF" android:pathData="M0,0H12V12H0Z"/></vector>"##;
+    put(root, "res/drawable/a.xml", vector.as_bytes());
+    put(
+        root,
+        "res/drawable/b.xml",
+        vector
+            .replace("#FF0000FF", "#00f")
+            .replace("><", ">\n<")
+            .as_bytes(),
+    );
+    put(
+        root,
+        "res/drawable/c.xml",
+        vector.replace("#FF0000FF", "@color/blue").as_bytes(),
+    );
+    put(root, "res/layout/view.xml", b"ignored");
+    let inputs = [root.to_owned()];
+    assert!(
+        scan(&inputs, &Config::default(), Mode::Exact)
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+    let cfg = Config {
+        preset: Some(pickin::Preset::Android),
+        relative_paths: true,
+        ..Default::default()
+    };
+    let report = scan(&inputs, &cfg, Mode::Visual(0.9)).unwrap();
+    assert_eq!(report.groups.len(), 3);
+    assert_eq!(report.groups[0].width, Some(24));
+    assert_eq!(report.pixels, [vec![0, 1]]);
+    assert!(report.groups[2].error.is_some());
+}
+
+#[test]
+fn scope_globs_select_nested_modules_once_before_decoding() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    for name in [
+        "Android/app/res/icon.png",
+        "Android/shared/src/commonMain/banner.png",
+        "KMP/a/src/androidMain/res/logo.png",
+        "KMP/b/deep/src/commonMain/art/card.png",
+        "src/commonMain/top.png",
+        "KMP/a/src/iosMain/res/apple.png",
+        "KMP/build/src/commonMain/generated.png",
+        "src/commonMain/old.png",
+        "src/commonMain/style.css",
+        "AndroidOther/icon.png",
+    ] {
+        put(root, name, b"x");
+    }
+    let inputs = [root.to_owned()];
+    let mut cfg: Config = toml::from_str(
+        r#"
+preset = "android"
+relative_paths = true
+scope = ["Android/**", "**/src/{commonMain,androidMain}/**"]
+exclude = ["**/old.png"]
+"#,
+    )
+    .unwrap();
+    let files = |cfg: &Config| {
+        scan(&inputs, cfg, Mode::Exact)
+            .unwrap()
+            .groups
+            .remove(0)
+            .files
+    };
+    assert_eq!(
+        files(&cfg),
+        [
+            "Android/app/res/icon.png",
+            "Android/shared/src/commonMain/banner.png",
+            "KMP/a/src/androidMain/res/logo.png",
+            "KMP/b/deep/src/commonMain/art/card.png",
+            "src/commonMain/top.png",
+        ]
+    );
+    cfg.scope = vec![
+        "./KMP/*/src/androidMain".into(),
+        "KMP/*/src/commonMain".into(),
+    ];
+    assert_eq!(files(&cfg), ["KMP/a/src/androidMain/res/logo.png"]);
+    cfg.scope = vec!["KMP/**/car?.png".into()];
+    assert_eq!(files(&cfg), ["KMP/b/deep/src/commonMain/art/card.png"]);
+    cfg.scope = vec![".".into()];
+    assert_eq!(files(&cfg).len(), 7);
+    for invalid in ["KMP/[", "../**"] {
+        cfg.scope = vec![invalid.into()];
+        assert!(scan(&inputs, &cfg, Mode::Exact).is_err());
+    }
+}
+
+#[test]
+fn android_rules_recognize_resource_roots() {
+    let tmp = tempdir().unwrap();
+    let app = tmp.path();
+    let vector=br##"<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#F00" android:pathData="M0,0H12V12H0Z"/></vector>"##;
+    put(app, "res/drawable/a.png", &png(24));
+    put(app, "res/drawable-hdpi/a.png", &png(24));
+    put(app, "res/drawable/b.xml", vector);
+    for relative_paths in [false, true] {
+        let cfg = Config {
+            preset: Some(pickin::Preset::Android),
+            relative_paths,
+            ..Default::default()
+        };
+        for roots in [
+            vec![app.to_owned()],
+            vec![app.join("res")],
+            vec![app.join("res/drawable"), app.join("res/drawable-hdpi")],
+        ] {
+            let report = scan(&roots, &cfg, Mode::Visual(0.95)).unwrap();
+            assert!(report.exact.is_empty());
+            assert_eq!(report.groups.len(), 2);
+            let xml = report
+                .groups
+                .iter()
+                .find(|g| g.files[0].ends_with("b.xml"))
+                .unwrap();
+            assert_eq!(xml.width, Some(24));
+            if relative_paths && roots.len() == 2 {
+                assert_eq!(xml.files, ["b.xml"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn cross_only_needs_one_pair_with_both_different_names_and_inputs() {
+    let tmp = tempdir().unwrap();
+    let roots = [tmp.path().join("one"), tmp.path().join("two")];
+    let cfg = Config {
+        preset: Some(pickin::Preset::Android),
+        cross_only: true,
+        ..Default::default()
+    };
+    for same_pixels in [false, true] {
+        let x = png(24);
+        let y = if same_pixels {
+            icon(24, [0, 0, 255, 255], false, ImageFormat::Bmp)
+        } else {
+            png(48)
+        };
+        for (i, root) in roots.iter().enumerate() {
+            put(root, "res/drawable/a.png", if i == 0 { &x } else { &y });
+            put(root, "res/drawable/b.png", if i == 1 { &x } else { &y });
+        }
+        let r = scan(&roots, &cfg, Mode::Visual(0.8)).unwrap();
+        assert_eq!(r.exact.len(), 2);
+        assert!(r.visual.is_empty() && r.pixels.is_empty());
+        assert_eq!(r.stats.candidates, Some(0));
+        put(&roots[0], "res/drawable/c.png", &x);
+        let valid = scan(&roots, &cfg, Mode::Visual(0.8)).unwrap();
+        assert_eq!(
+            (valid.pixels.len(), valid.visual.len()),
+            if same_pixels { (1, 0) } else { (0, 1) }
+        );
+        fs::remove_file(roots[0].join("res/drawable/c.png")).unwrap();
     }
 }

@@ -1,0 +1,1 @@
+prune = ["**/.hvigor", "**/build", "**/src/test", "**/src/ohosTest", "**/src/*/ets"]

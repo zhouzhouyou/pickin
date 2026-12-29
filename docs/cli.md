@@ -32,6 +32,12 @@ aspect_tolerance = "10%"
 | 参数 | TOML 字段 | 说明 |
 |---|---|---|
 | `-c, --config FILE` | 无 | 读取指定 TOML，不自动加载 |
+| `--preset NAME` | `preset` | 目录预设，可选 android、ios、harmony、kmp。详见[源码扫描](source.md) |
+| `--scope GLOB` | `scope` 字符串数组 | 可重复。支持相对目录和路径 glob，取并集，保留默认格式筛选。见 [MonoRepo 示例](source.md#monorepo-中的分散模块) |
+| `--prune GLOB` | `prune` 字符串数组 | 可重复。匹配目录本身，替换预设中的跳过目录列表 |
+| `--no-gitignore` | `no_gitignore` 布尔值 | 不应用 Git 工作区的 .gitignore |
+| 仅 TOML | `merge` 表数组 | 自定义同名资源规则，设为 [] 关闭，见[规则示例](source.md#同名资源过滤) |
+| 仅 TOML | `drawable_xml` 布尔值 | 选取 Android Drawable XML，Android 预设默认开启 |
 | `-i, --include GLOB` | `include` 字符串数组 | 可重复。替换默认路径和扩展名规则，例如 `-i 'r/**/*.png' -i 'assets/**/*.webp'` |
 | `-x, --exclude GLOB` | `exclude` 字符串数组 | 可重复。排除优先，默认空 |
 | `--cross-only` | `cross_only` 布尔值 | 只找不同输入之间的重复。查单包内部时保持默认 false |
